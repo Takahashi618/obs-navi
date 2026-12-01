@@ -97,6 +97,99 @@ def test_read_obs_ws_config() -> None:
             check("password", info.password == "secret123", info.password)
 
 
+def test_obs_safe_mode_from_log() -> None:
+    """OBS の記録から、セーフモードで WebSocket が止まっているかを読む。"""
+    from core import config as cfgmod  # noqa: PLC0415
+
+    nl = chr(10)
+    head = ("23:12:34.912: CPU Name: test" + nl
+            + "23:12:37.828: [obs-websocket] [obs_module_post_load] ")
+    safe_line = "OBS is in Safe Mode. WebSocket server will not be started." + nl
+    normal_line = "WebSocket server is enabled, starting..." + nl
+    shutdown = ("23:30:00.000: ==== Shutting down "
+                "==================================================" + nl)
+    in_log = cfgmod.safe_mode_in_log
+    with tempfile.TemporaryDirectory() as d:
+        logs = Path(d)
+        check("記録が無ければセーフモードとは言わない", in_log(logs) is False)
+        old = logs / "2026-12-01 10-00-00.txt"
+        old.write_text(head + safe_line + shutdown, encoding="utf-8")
+        os.utime(old, (1000, 1000))
+        check("終わったセーフモードの記録は違う", in_log(logs) is False)
+        cur = logs / "2026-12-01 11-00-00.txt"
+        cur.write_text(head + safe_line + "x" * 200_000 + nl,
+                       encoding="utf-8-sig")
+        os.utime(cur, (2000, 2000))
+        check("終わっていないセーフモードの記録を見つける", in_log(logs) is True)
+
+        # プロセスも見る（セーフモードのまま落ちた記録を、動いていると
+        # 取り違えない）
+        saved = cfgmod.obs_process_running
+        try:
+            cfgmod.obs_process_running = lambda: True
+            check("記録がセーフモードで OBS が動いていれば True",
+                  cfgmod.obs_in_safe_mode(logs) is True)
+            cfgmod.obs_process_running = lambda: False
+            check("OBS が動いていなければ False（落ちた記録が残っているだけ）",
+                  cfgmod.obs_in_safe_mode(logs) is False)
+            cfgmod.obs_process_running = lambda: None
+            check("プロセスを調べられなければ記録で決める",
+                  cfgmod.obs_in_safe_mode(logs) is True)
+            cfgmod.obs_process_running = lambda: True
+            cur.write_text(head + normal_line, encoding="utf-8")
+            os.utime(cur, (2000, 2000))
+            check("通常モードならセーフモードと言わない",
+                  cfgmod.obs_in_safe_mode(logs) is False)
+            # 新しい記録が通常モードなら、古いセーフモードの記録は見ない
+            old.write_text(head + safe_line, encoding="utf-8")
+            os.utime(old, (1000, 1000))
+            check("いちばん新しい記録だけを見る",
+                  cfgmod.obs_in_safe_mode(logs) is False)
+        finally:
+            cfgmod.obs_process_running = saved
+    check("フォルダが無ければ False", in_log(Path(d) / "nope") is False)
+    running = cfgmod.obs_process_running()
+    check("プロセスの確かめは True・False・None のどれか",
+          running in (True, False, None), repr(running))
+
+
+def test_connect_error_mentions_safe_mode() -> None:
+    """つながらないとき、セーフモードが原因ならそれを言う。"""
+    from core import connection  # noqa: PLC0415
+
+    saved = connection.obs_in_safe_mode
+    try:
+        connection.obs_in_safe_mode = lambda: True
+        msg = connection._unreachable("いつもの文")
+        check("セーフモードの案内", "セーフモード" in msg
+              and "通常モードで再起動" in msg, msg)
+        check("接続先がこの PC なら調べる",
+              connection._unreachable("いつもの文", "127.0.0.1") == msg)
+        check("別の PC へつなぐなら調べない",
+              connection._unreachable("いつもの文", "192.168.1.20")
+              == "いつもの文")
+        connection.obs_in_safe_mode = lambda: False
+        check("セーフモードでなければいつもの文",
+              connection._unreachable("いつもの文") == "いつもの文")
+    finally:
+        connection.obs_in_safe_mode = saved
+    local = connection.is_local_host
+    check("localhost はこの PC", local("localhost") and local("LocalHost"))
+    check("127. で始まればこの PC", local("127.0.0.1") and local("127.1.2.3"))
+    check("::1 はこの PC", local("::1") and local("[::1]"))
+    check("空はこの PC", local(""))
+    check("ほかの PC", not local("192.168.1.20") and not local("obs-pc"))
+
+
+def test_obs_config_paths() -> None:
+    from core import config as cfgmod  # noqa: PLC0415
+
+    p = cfgmod.obs_websocket_config_path()
+    check("WebSocket の設定は OBS の設定フォルダの下",
+          p.parent.parent.parent == cfgmod.obs_config_dir()
+          and p.name == "config.json", str(p))
+
+
 def test_read_obs_ws_missing() -> None:
     with tempfile.TemporaryDirectory() as d:
         p = Path(d) / "nope.json"
@@ -429,6 +522,9 @@ def run() -> tuple[int, int]:
         test_skip_muted_accepts_hand_edited_text,
         test_save_reports_whether_it_wrote,
         test_rename_follows_every_name_keyed_setting,
+        test_obs_safe_mode_from_log,
+        test_connect_error_mentions_safe_mode,
+        test_obs_config_paths,
     ):
         try:
             fn()

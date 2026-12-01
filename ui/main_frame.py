@@ -152,6 +152,14 @@ class MainFrame(wx.Frame):
         # 各SR入力の作成直後に飛ぶミュートイベントの読み上げを1回だけ抑止する
         # ため、作成中の入力名を保持する（作成成功メッセージと二重にしない）
         self._sr_setup_pending: set[str] = set()
+        # OBS 33 以降で OBSナビがモニタリングを変えたとき、返ってくる
+        # モニタリング・ミュートの知らせの読み上げを1回ずつ抑える
+        # （(入力名, "monitor"/"mute") → 期限）。結果はまとめて1回読む
+        self._monitor_echo: dict[tuple[str, str], float] = {}
+        # つないでいる OBS の版。接続ごとに覚え、状態の読み直しで版だけ
+        # 読めなかったときに空で上書きしない（OBS 33 かどうかでモニタリングの
+        # 送り方が変わり、取り違えると配信に音が乗る）
+        self._obs_version = ""
         # グローバルホットキーの登録状態
         self._registered_hotkey_ids: list[int] = []
         self._hotkey_id_refs: list = []  # NewIdRef を GC から守る
@@ -201,6 +209,9 @@ class MainFrame(wx.Frame):
         # リプレイ保存の要求中フラグ。完了イベントで読み上げるので、
         # 届かなかったときの保険（_settle_replay）と合わせて使う
         self._replay_pending = False
+        # リプレイ保存を押す前の「最後に保存したリプレイ」。保険が
+        # 「本当に保存されたか」を確かめるのに使う
+        self._replay_before = ""
         # グローバルキーで配信を開始・停止するときの二度押し確認
         self._repeat_confirm = hotkeys.RepeatConfirm()
         # 今の録画で打ったチャプターの数（録画開始ごとに0へ戻す）
@@ -608,15 +619,34 @@ class MainFrame(wx.Frame):
                         pass
         return wrapped
 
-    def do_connect(self, announce_connecting: bool = False) -> None:
+    def do_connect(self, announce_connecting: bool = False,
+                   force: bool = False) -> None:
+        """OBS に接続する。
+
+        force=True は「OBSに再接続」用。今の接続を閉じてからつなぎ直す。
+        ★「つながっているか」は ReqClient を持っているかでしか分からない
+        （OBS が落ちた・通信が切れたことは、こちらからは見えない）。
+        利用者が再接続を選んだのに「すでに接続しています」と断ると、
+        切れた接続から抜け出せない。イベントを受ける側だけが切れた
+        ときは F5 も成功するので、読み上げが止まったまま再起動するしか
+        なかった（レビューで判明）。
+        """
         if not self:
             # 起動直後の CallLater が、既に閉じたウィンドウで発火した場合
             return
         if self.conn.connected:
-            speech.speak(tr("すでに接続しています", "Already connected"))
-            return
-        if announce_connecting:
+            if not force:
+                speech.speak(tr("すでに接続しています", "Already connected"))
+                return
+            self._stop_settings_timer()
+            self._settings_op = None
+            self.conn.close()
+            speech.speak(tr("OBSに接続し直します", "Reconnecting to OBS"),
+                         interrupt=True)
+        elif announce_connecting:
             speech.speak(tr("OBSに接続しています", "Connecting to OBS"))
+        # つなぎ直した先は別の版かもしれない（OBS を更新して起動し直したなど）
+        self._obs_version = ""
         callbacks = [
             self.on_stream_state_changed,
             self.on_record_state_changed,
@@ -651,8 +681,9 @@ class MainFrame(wx.Frame):
         try:
             self.conn.connect(callbacks=callbacks)
         except ObsConnectError as exc:
-            self._set_status(str(exc))
-            speech.error(str(exc))
+            # 状態も「つながっていない」に合わせる（つなぎ直しに失敗した
+            # とき、前の接続の配信中・録画中を残さない）
+            self._handle_disconnect(str(exc))
             return
         self.refresh_from_obs(announce="connected")
 
@@ -690,6 +721,11 @@ class MainFrame(wx.Frame):
         #   そのあとの Enter はそちらをミュートし、音量キーもそちらに
         #   効く。読み上げは何も言わないので耳では気づけない
         keep_input = self._selected_input_name()
+        if snap.obs_version:
+            self._obs_version = snap.obs_version
+        elif self._obs_version:
+            # 版だけ読めなかった。同じ接続なので覚えている版を使う
+            snap.obs_version = self._obs_version
         self.snapshot = snap
         self._muted = {i.name: i.muted for i in snap.audio_inputs}
         self._input_names = [i.name for i in snap.audio_inputs]
@@ -752,6 +788,7 @@ class MainFrame(wx.Frame):
     def _handle_disconnect(self, message: str) -> None:
         self.conn.close()
         self.snapshot = Snapshot()
+        self._obs_version = ""
         self._set_status(message)
         speech.error(message)
 
@@ -2170,6 +2207,9 @@ class MainFrame(wx.Frame):
         """
         if not self._require_connection():
             return
+        # 保険（_settle_replay）が「本当に保存されたか」を確かめるための、
+        # 押す前の「最後に保存したリプレイ」
+        self._replay_before = commands.fetch_last_replay_path(self.conn.req)
         try:
             commands.save_replay_buffer(self.conn.req)
             self._replay_pending = True
@@ -2195,8 +2235,24 @@ class MainFrame(wx.Frame):
         """
         if not self or not self._replay_pending:
             return
-        self._replay_pending = False
-        speech.speak(speech_format.replay_saved_speech(), interrupt=True)
+        # ★確かめずに「保存しました」と言わない。知らせが届いていない
+        #   のは、遅れているだけか、書き込みに失敗したかのどちらかで、
+        #   ここからは区別できない。OBS が覚えている「最後に保存した
+        #   リプレイ」が押す前と変わっていれば、保存されている
+        path = (commands.fetch_last_replay_path(self.conn.req)
+                if self.conn.connected else "")
+        if path and path != self._replay_before:
+            self._replay_pending = False
+            speech.speak(
+                speech_format.replay_saved_speech(
+                    path if self._announce_file_name() else ""),
+                interrupt=True)
+            return
+        # まだ分からない。待ちは残し、知らせが届いたら
+        # _apply_replay_saved が「保存しました」と読む
+        speech.warn(tr("リプレイの保存をまだ確かめられていません。"
+                       "保存されたら知らせます",
+                       "The replay save has not been confirmed yet. You will be told when it is saved"))
 
     def announce_stats(self) -> None:
         """OBSの統計（CPU・コマ落ち・空き容量など）を読み上げる。"""
@@ -2482,9 +2538,19 @@ class MainFrame(wx.Frame):
                            "次の録画から効く設定なので、録画を止めてから変えてください",
                "The recording tracks cannot be changed while recording. They take effect from the next recording, so stop recording first"))
             return None
+        # ★書く直前に読み直し、その並びに1本だけ反映する。RecTracks は
+        #   6本まとめて書くしかないので、画面を開いたときの並び（info）を
+        #   土台にすると、その間に OBS 本体で変えられた分を巻き戻す。
+        # ★読めなかったら書かない。「全部オフ」とみなして1本だけ立てると、
+        #   もとの設定を消してしまい、読み戻しは書いた値と一致するので
+        #   「変えました」と読んでしまう（どちらもレビューで判明）
+        info = commands.fetch_record_tracks(self.conn.req)
         current = info.get("tracks")
         if current is None:
-            current = (False,) * tracks.TRACK_COUNT
+            speech.warn(tr("録画するトラックを読めなかったので、変えていません。"
+                           "OBSとの接続を確かめてから、読み直してください",
+                           "The recorded tracks could not be read, so nothing was changed. Check the connection to OBS, then reload"))
+            return None
         wanted = list(current)
         wanted[number - 1] = bool(on)
         section = info.get("section", recording.SECTION_SIMPLE)
@@ -2544,7 +2610,11 @@ class MainFrame(wx.Frame):
             try:
                 note = tracks.simple_mode_note(
                     dlg.info.get("section", ""), dlg.info.get("quality", ""))
-                if note:
+                if dlg.info.get("tracks") is None:
+                    speech.warn(tr("録画するトラックを読めませんでした。"
+                                   "読み直すボタンを押してください",
+                                   "The recorded tracks could not be read. Press the Reload button"))
+                elif note:
                     speech.warn(note)
                 dlg.ShowModal()
             finally:
@@ -2672,6 +2742,12 @@ class MainFrame(wx.Frame):
             if not op.applied(source, key):
                 label = op.extra.get("first_label", tr("設定", "setting"))
                 speech.warn(speech_format.prop_unchanged_speech(source, label))
+                rejected = op.extra.get("on_rejected")
+                if rejected is not None:
+                    try:
+                        rejected()
+                    except Exception:  # noqa: BLE001
+                        pass  # ダイアログが閉じられたあとでも落とさない
                 return
         speech.speak(
             speech_format.prop_multi_changed_speech(source, labels),
@@ -3177,8 +3253,13 @@ class MainFrame(wx.Frame):
             roles.append("BGM")
         return roles
 
-    def apply_props_change(self, source: str, patch: dict, labels) -> bool:
-        """設定ダイアログからの変更を投げる（読み上げはイベント側）。"""
+    def apply_props_change(self, source: str, patch: dict, labels,
+                           on_rejected=None) -> bool:
+        """設定ダイアログからの変更を投げる（読み上げはイベント側）。
+
+        on_rejected は、OBS が受け付けなかったと分かったときに呼ぶ関数
+        （設定ダイアログが、先に書き換えた一覧を実際の値へ戻すのに使う）。
+        """
         if not self._require_connection():
             return False
         try:
@@ -3190,19 +3271,95 @@ class MainFrame(wx.Frame):
         self._start_settings_op(
             "prop", [source], {source: dict(patch)},
             {"source": source, "labels": list(labels),
-             "first_label": first_label})
+             "first_label": first_label, "on_rejected": on_rejected})
         return True
 
+    def _known_obs_version(self) -> str:
+        return self._obs_version or self.snapshot.obs_version
+
+    def _ensure_obs_version(self) -> str:
+        """版を返す。まだ分からなければ OBS に1回だけ聞き直す。"""
+        if not self._known_obs_version() and self.conn.connected:
+            self._obs_version = commands.fetch_obs_version(self.conn.req)
+        return self._known_obs_version()
+
+    def monitor_on_off(self) -> bool:
+        """つないでいる OBS のモニタリングが「オン・オフ」だけか（OBS 33 以降）。"""
+        return props.monitor_is_on_off(self._known_obs_version())
+
+    def read_monitor_type(self, source: str) -> str:
+        """モニタリングを読む。OBS 33 以降はミュートと合わせた実際の行き先。
+
+        音声を持たない入力なら空文字。OBS 33 以降でミュートを読めなければ
+        props.MONITOR_UNREADABLE（行き先が分からないので、推して言わない）。
+        """
+        mon = commands.fetch_monitor_type(self.conn.req, source)
+        if not mon:
+            return mon
+        self._ensure_obs_version()
+        if self.monitor_on_off():
+            muted = commands.fetch_mute(self.conn.req, source)
+            if muted is None:
+                return props.MONITOR_UNREADABLE
+            mon = props.effective_monitor_type(mon, muted, True)
+        return mon
+
     def apply_monitor_change(self, source: str, mon_type: str) -> bool:
-        """音声モニタリングを変更する（読み上げはイベント側）。"""
+        """音声モニタリングを変更する。
+
+        OBS 33 より前は値を送るだけで、読み上げはイベント側。
+        OBS 33 以降はミュートも合わせて変えるので（props.monitor_plan）、
+        返ってくる知らせは読まずに、結果をここで1回だけ読む。
+        """
         if not self._require_connection():
             return False
+        if not self._ensure_obs_version():
+            # 版が分からないまま前の送り方をすると、OBS 33 では「自分だけ
+            # 聞く」が配信に乗る。推さずに断る
+            speech.error(tr("OBSの版が分からないため、モニタリングを変えませんでした。"
+                            "「ツール」メニューの「OBSに再接続」を選んでから、"
+                            "もう一度選んでください",
+                            "Did not change monitoring because the OBS version "
+                            "is unknown. Choose Reconnect to OBS in the Tools "
+                            "menu, then try again"))
+            return False
+        if not self.monitor_on_off():
+            try:
+                commands.set_monitor_type(self.conn.req, source, mon_type)
+            except Exception as exc:  # noqa: BLE001
+                speech.error(tr(f"モニタリングの変更に失敗しました（{exc}）", f"Could not change monitoring ({exc})"))
+                return False
+            return True
+        done: list[str] = []
         try:
-            commands.set_monitor_type(self.conn.req, source, mon_type)
+            mon, muted, mute_changed = commands.apply_monitor_choice(
+                self.conn.req, source, mon_type, done)
         except Exception as exc:  # noqa: BLE001
+            # 途中まで変わった分の知らせは、そのまま読ませる（何が変わったかを
+            # 伝える手段がそれしかない）。失敗はその前に読む
             speech.error(tr(f"モニタリングの変更に失敗しました（{exc}）", f"Could not change monitoring ({exc})"))
             return False
+        self._expect_monitor_echo(source, done)
+        speech.speak(
+            speech_format.monitor_result_speech(
+                source, mon, muted, mute_changed),
+            interrupt=True)
         return True
+
+    def _expect_monitor_echo(self, name: str, kinds: list[str]) -> None:
+        """自分で変えた分の知らせを、読み上げずに受け流す準備をする。
+
+        知らせが来なかったときに、あとの本物の知らせまで黙らせないよう、
+        期限（3秒）を付ける。
+        """
+        deadline = time.monotonic() + 3.0
+        for kind in kinds:
+            self._monitor_echo[(name, kind)] = deadline
+
+    def _take_monitor_echo(self, name: str, kind: str) -> bool:
+        """この知らせが自分で変えた分なら True（1回だけ）。"""
+        deadline = self._monitor_echo.pop((name, kind), None)
+        return deadline is not None and time.monotonic() <= deadline
 
     def pick_file(self, file_kind: str = "audio") -> str:
         """ファイルを選ぶ（設定ダイアログからも使う）。
@@ -3757,7 +3914,7 @@ class MainFrame(wx.Frame):
         self.prompt_selected_volume()
 
     def on_reconnect_btn(self, _evt: wx.CommandEvent) -> None:
-        self.do_connect(True)
+        self.do_connect(True, force=True)
 
     def on_exit_menu(self, _evt: wx.CommandEvent) -> None:
         self.Close()
@@ -3997,7 +4154,13 @@ class MainFrame(wx.Frame):
                 evt.Skip()
         elif bare and key in self._sr_key_codes:
             # F8/F9 など、設定されたスクリーンリーダー音声トグル
-            self.toggle_sr_source(self._sr_key_codes[key])
+            # ★押しっぱなし（自動リピート）では動かさない。長めに押すと
+            #   ミュートが何度も切り替わり、離したときに声が配信に乗って
+            #   いるのかどうか分からなくなる（固定キーと Enter は 0.18.3 で
+            #   止めたが、ここだけ抜けていた。レビューで判明）。
+            #   キーは飲み込む（Skip しない）
+            if not evt.IsAutoRepeat():
+                self.toggle_sr_source(self._sr_key_codes[key])
         elif key in (wx.WXK_LEFT, wx.WXK_RIGHT) and mods in (
             wx.MOD_NONE, wx.MOD_SHIFT
         ):
@@ -4263,10 +4426,18 @@ class MainFrame(wx.Frame):
         mon = str(getattr(data, "monitor_type", "") or "")
         if not name or not mon:
             return
-        wx.CallAfter(
-            lambda: speech.speak(
-                speech_format.monitor_changed_speech(name, mon),
-                interrupt=True))
+        wx.CallAfter(self._apply_monitor_changed, name, mon)
+
+    def _apply_monitor_changed(self, name: str, mon: str) -> None:
+        if self._take_monitor_echo(name, "monitor"):
+            return  # OBSナビで変えた分。結果は apply_monitor_change で読んだ
+        # OBS 33 以降は、OBS 本体のボタンやホットキーで変えたときも
+        # ミュートと合わせて実際の行き先を言う
+        speech.speak(
+            speech_format.monitor_state_speech(
+                name, mon, self._muted.get(name, False),
+                self.monitor_on_off()),
+            interrupt=True)
 
     def on_media_input_playback_started(self, data) -> None:
         name = getattr(data, "input_name", "")
@@ -4512,6 +4683,8 @@ class MainFrame(wx.Frame):
         if name in self._sr_by_name and name in self._sr_setup_pending:
             self._sr_setup_pending.discard(name)
             return
+        if self._take_monitor_echo(name, "mute"):
+            return  # モニタリングの変更に合わせて変えた分。結果は読んだ
         caveat = self._mute_caveat(name, muted)
         tail = tr(f"。{caveat}", f". {caveat}") if caveat else ""
         if name in self._sr_by_name:

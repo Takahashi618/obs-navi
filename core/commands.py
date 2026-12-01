@@ -18,14 +18,19 @@ MEDIA_STOP = props.MEDIA_STOP
 MEDIA_RESTART = props.MEDIA_RESTART
 
 
+def fetch_obs_version(client) -> str:
+    """OBS の版（"33.0.3" など）を読む。読めなければ空文字。"""
+    try:
+        ver = client.get_version()
+    except Exception:  # noqa: BLE001
+        return ""
+    return str(getattr(ver, "obs_version", "") or "")
+
+
 def fetch_snapshot(client) -> Snapshot:
     """OBSの現在状態をまとめて取得する。"""
     snap = Snapshot(connected=True)
-    try:
-        ver = client.get_version()
-        snap.obs_version = str(getattr(ver, "obs_version", "") or "")
-    except Exception:
-        pass
+    snap.obs_version = fetch_obs_version(client)
 
     stream = client.get_stream_status()
     snap.streaming = bool(getattr(stream, "output_active", False))
@@ -559,6 +564,16 @@ def set_mute(client, name: str, muted: bool) -> None:
     client.set_input_mute(name, muted)
 
 
+def fetch_mute(client, name: str) -> bool | None:
+    """ミュートしているかを読む。読めなければ None。"""
+    try:
+        resp = client.get_input_mute(name)
+    except Exception:  # noqa: BLE001
+        return None
+    value = getattr(resp, "input_muted", None)
+    return value if isinstance(value, bool) else None
+
+
 # ------------------------------------------------------------
 # ソース設定（プロパティ）
 # ------------------------------------------------------------
@@ -878,6 +893,53 @@ def set_monitor_type(client, name: str, mon_type: str) -> None:
     client.set_input_audio_monitor_type(name, mon_type)
 
 
+def apply_monitor_choice(
+    client, name: str, chosen: str, done: list[str] | None = None
+) -> tuple[str, bool, bool]:
+    """OBS 33 以降で、選んだモニタリングをミュートと合わせて送る。
+
+    返り値は (送ったあとのモニタリングの値, ミュート中か, ミュートを変えたか)。
+    done には、実際に状態を変えた要求を "monitor" / "mute" で足していく
+    （途中で失敗しても、どこまで変わったかが呼び手に分かるように）。
+    呼び手は done の分の知らせを読まずに受け流すので、知らせが来ると
+    確かなものだけを積む。今のモニタリングを読めなかったときは、送っても
+    OBS が知らせを出すか分からない（すでにオンなら出ない）ので積まない。
+    ミュートは同じ値でも必ず知らせが出るので、送ったら積む。
+
+    - 状態が変わらない要求は送らない。OBS はミュートを同じ値で送っても
+      知らせを出すので、送ると読み上げが余計に出る
+    - 自分だけ聞く: 先にミュートする（途中で失敗しても配信に乗らない側に倒す）
+    - 自分も聞く: 先にモニタリングをオンにしてから、ミュートを外す
+    """
+    if done is None:
+        done = []
+    mon_target, mute_target = props.monitor_plan(chosen, True)
+    cur_mon = fetch_monitor_type(client, name)
+    cur_mute = fetch_mute(client, name)
+    mon_changes = cur_mon != mon_target
+    mute_changes = mute_target is not None and cur_mute != mute_target
+
+    def send_monitor() -> None:
+        if mon_changes:
+            set_monitor_type(client, name, mon_target)
+            if cur_mon:
+                done.append("monitor")
+
+    def send_mute() -> None:
+        if mute_changes:
+            set_mute(client, name, bool(mute_target))
+            done.append("mute")
+
+    if mute_target:
+        send_mute()
+        send_monitor()
+    else:
+        send_monitor()
+        send_mute()
+    muted_after = mute_target if mute_target is not None else bool(cur_mute)
+    return mon_target, bool(muted_after), mute_changes
+
+
 # ------------------------------------------------------------
 # カメラ（映像キャプチャデバイス）
 # ------------------------------------------------------------
@@ -1010,6 +1072,11 @@ def fetch_record_tracks(client) -> dict:
 
     mode = fetch_profile_parameter(client, "Output", "Mode")
     section = recording.output_section(mode)
+    if not mode:
+        # ★出力モードが読めなかった（通信が届かなかった）。セクションが
+        #   決められないので、トラックも「読めない」にする。簡易出力と
+        #   みなして進むと、詳細出力なのに効かない側へ書いてしまう
+        return {"section": section, "tracks": None, "quality": ""}
     raw = fetch_profile_parameter(client, section, tracks.REC_TRACKS_KEY)
     quality = ""
     if section == recording.SECTION_SIMPLE:

@@ -40,6 +40,10 @@ ALLOWED = {
     # 音量の入力を解釈する（全角の数字・記号・単位を受け付ける）
     ("core/volume.py", "０１２３４５６７８９＋－．"),
     ("core/volume.py", "デシベル"),
+    ("core/volume.py", "ミリ秒"),
+    ("core/volume.py", "対1"),
+    ("core/volume.py", "パーセント"),
+    ("core/volume.py", "ピクセル"),
     ("core/volume.py", "ー"),
     # 読み上げで記号名を読ませないための文字の一覧
     ("core/speech_format.py", "\\/|<>*?\"[]{}【】《》＜＞«»"),

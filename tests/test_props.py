@@ -370,6 +370,205 @@ def test_commands_monitor() -> None:
           c.sets == [("BGM", props.MONITOR_AND_OUTPUT)], str(c.sets))
 
 
+def test_monitor_on_off_obs33() -> None:
+    """OBS 33 のモニタリング（オン・オフだけ）に合わせた扱い。"""
+    P = props
+    check("版の先頭の数", P.obs_major_version("33.0.3") == 33)
+    check("版が空なら0", P.obs_major_version("") == 0)
+    check("版が壊れていたら0", P.obs_major_version("abc") == 0)
+    check("33はオン・オフだけ", P.monitor_is_on_off("33.0.3") is True)
+    check("34もオン・オフだけ", P.monitor_is_on_off("34.1.0") is True)
+    check("32は前の扱い", P.monitor_is_on_off("32.2.2") is False)
+    check("版不明は前の扱い", P.monitor_is_on_off("") is False)
+
+    eff = P.effective_monitor_type
+    check("33 オン＋ミュートは自分だけ",
+          eff(P.MONITOR_AND_OUTPUT, True, True) == P.MONITOR_ONLY)
+    check("33 オン＋解除は配信にも",
+          eff(P.MONITOR_AND_OUTPUT, False, True) == P.MONITOR_AND_OUTPUT)
+    check("33 オフはミュートでもオフ",
+          eff(P.MONITOR_NONE, True, True) == P.MONITOR_NONE)
+    check("32 はミュートで変えない",
+          eff(P.MONITOR_AND_OUTPUT, True, False) == P.MONITOR_AND_OUTPUT)
+
+    plan = P.monitor_plan
+    check("33 自分だけ＝オン＋ミュート",
+          plan(P.MONITOR_ONLY, True) == (P.MONITOR_AND_OUTPUT, True))
+    check("33 自分も＝オン＋解除",
+          plan(P.MONITOR_AND_OUTPUT, True) == (P.MONITOR_AND_OUTPUT, False))
+    check("33 オフはミュートを変えない",
+          plan(P.MONITOR_NONE, True) == (P.MONITOR_NONE, None))
+    check("32 は値だけ",
+          plan(P.MONITOR_ONLY, False) == (P.MONITOR_ONLY, None))
+
+
+class Obs33MonClient:
+    """OBS 33 の WebSocket のふるまいをまねる。
+
+    - モニタリングは NONE か MONITOR_AND_OUTPUT しか持たない
+      （MONITOR_ONLY を送ると MONITOR_AND_OUTPUT になる）
+    - ミュートは同じ値を送っても送った回数を数える（OBS は毎回知らせる）
+    """
+
+    def __init__(self, mon, muted, fail_on=""):
+        self.mon = mon
+        self.muted = muted
+        self.calls = []
+        self.fail_on = fail_on
+
+    def get_input_audio_monitor_type(self, name):
+        return SimpleNamespace(monitor_type=self.mon)
+
+    def set_input_audio_monitor_type(self, name, mon_type):
+        if self.fail_on == "monitor":
+            raise RuntimeError("拒否")
+        self.calls.append(("monitor", mon_type))
+        self.mon = (props.MONITOR_NONE if mon_type == props.MONITOR_NONE
+                    else props.MONITOR_AND_OUTPUT)
+
+    def get_input_mute(self, name):
+        return SimpleNamespace(input_muted=self.muted)
+
+    def set_input_mute(self, name, muted):
+        if self.fail_on == "mute":
+            raise RuntimeError("拒否")
+        self.calls.append(("mute", muted))
+        self.muted = muted
+
+
+def test_apply_monitor_choice_obs33() -> None:
+    P = props
+    # オフ・解除 → 自分だけ聞く: 先にミュート、次にオン
+    c = Obs33MonClient(P.MONITOR_NONE, False)
+    done = []
+    r = commands.apply_monitor_choice(c, "BGM", P.MONITOR_ONLY, done)
+    check("自分だけ: ミュートが先",
+          c.calls == [("mute", True), ("monitor", P.MONITOR_AND_OUTPUT)],
+          str(c.calls))
+    check("自分だけ: 結果", r == (P.MONITOR_AND_OUTPUT, True, True), str(r))
+    check("自分だけ: 変えた分", done == ["mute", "monitor"], str(done))
+    check("自分だけ: 実際の行き先",
+          P.effective_monitor_type(c.mon, c.muted, True) == P.MONITOR_ONLY)
+
+    # すでにオン（配信にも乗る）→ 自分だけ聞く: ミュートだけ送る
+    # （モニタリングは変わらないので送らない。送っても OBS は何もしない）
+    c = Obs33MonClient(P.MONITOR_AND_OUTPUT, False)
+    done = []
+    r = commands.apply_monitor_choice(c, "BGM", P.MONITOR_ONLY, done)
+    check("オンから自分だけ: ミュートだけ", c.calls == [("mute", True)],
+          str(c.calls))
+    check("オンから自分だけ: 変えた分", done == ["mute"], str(done))
+
+    # 自分だけ聞く（オン＋ミュート）→ 自分も聞く: ミュートを外すだけ
+    c = Obs33MonClient(P.MONITOR_AND_OUTPUT, True)
+    done = []
+    r = commands.apply_monitor_choice(c, "BGM", P.MONITOR_AND_OUTPUT, done)
+    check("自分だけから自分も: 解除だけ", c.calls == [("mute", False)],
+          str(c.calls))
+    check("自分だけから自分も: 結果",
+          r == (P.MONITOR_AND_OUTPUT, False, True), str(r))
+
+    # オフ・ミュート中 → 自分も聞く: 先にオン、次に解除
+    c = Obs33MonClient(P.MONITOR_NONE, True)
+    r = commands.apply_monitor_choice(c, "BGM", P.MONITOR_AND_OUTPUT, [])
+    check("オフから自分も: オンが先",
+          c.calls == [("monitor", P.MONITOR_AND_OUTPUT), ("mute", False)],
+          str(c.calls))
+
+    # 自分だけ聞く → オフ: ミュートは変えない（外すと黙って配信に乗る）
+    c = Obs33MonClient(P.MONITOR_AND_OUTPUT, True)
+    done = []
+    r = commands.apply_monitor_choice(c, "BGM", P.MONITOR_NONE, done)
+    check("オフ: モニタリングだけ",
+          c.calls == [("monitor", P.MONITOR_NONE)], str(c.calls))
+    check("オフ: ミュートのまま", r == (P.MONITOR_NONE, True, False), str(r))
+    check("オフ: 変えた分", done == ["monitor"], str(done))
+
+    # 何も変わらないなら何も送らない（知らせも来ない）
+    c = Obs33MonClient(P.MONITOR_AND_OUTPUT, True)
+    done = []
+    commands.apply_monitor_choice(c, "BGM", P.MONITOR_ONLY, done)
+    check("同じなら送らない", c.calls == [] and done == [], str(c.calls))
+
+    # 2つ目で失敗: 1つ目の分は done に残る
+    c = Obs33MonClient(P.MONITOR_NONE, False, fail_on="monitor")
+    done = []
+    try:
+        commands.apply_monitor_choice(c, "BGM", P.MONITOR_ONLY, done)
+        raised = False
+    except RuntimeError:
+        raised = True
+    check("途中の失敗は投げる", raised)
+    check("途中の失敗: ミュート済みが分かる", done == ["mute"], str(done))
+    check("途中の失敗: 配信に乗らない側", c.muted is True)
+
+    # 今のモニタリングを読めなかった: 送るが、知らせが来るか分からないので
+    # 読み飛ばしは仕掛けない（すでにオンなら OBS は知らせを出さない）
+    class Unreadable(Obs33MonClient):
+        def get_input_audio_monitor_type(self, name):
+            raise RuntimeError("読めない")
+
+    c = Unreadable(P.MONITOR_AND_OUTPUT, False)
+    done = []
+    commands.apply_monitor_choice(c, "BGM", P.MONITOR_ONLY, done)
+    check("読めないとき: ミュートとモニタリングを送る",
+          c.calls == [("mute", True), ("monitor", P.MONITOR_AND_OUTPUT)],
+          str(c.calls))
+    check("読めないとき: モニタリングの読み飛ばしは仕掛けない",
+          done == ["mute"], str(done))
+
+    # 版を読む
+    class Ver:
+        def get_version(self):
+            return SimpleNamespace(obs_version="33.0.3")
+
+    class NoVer:
+        def get_version(self):
+            raise RuntimeError("時間切れ")
+    check("版を読む", commands.fetch_obs_version(Ver()) == "33.0.3")
+    check("版を読めなければ空", commands.fetch_obs_version(NoVer()) == "")
+
+    check("行き先が分からないときの表示",
+          "読めませんでした" in P.monitor_label(P.MONITOR_UNREADABLE),
+          P.monitor_label(P.MONITOR_UNREADABLE))
+    check("分からないは選択肢に入れない",
+          P.MONITOR_UNREADABLE not in P.MONITOR_CHOICES)
+
+    # ミュートを読めた・読めない
+    check("ミュートを読む",
+          commands.fetch_mute(Obs33MonClient("", True), "BGM") is True)
+
+    class Broken:
+        def get_input_mute(self, name):
+            raise RuntimeError("音声なし")
+    check("ミュートが読めなければ None",
+          commands.fetch_mute(Broken(), "BGM") is None)
+
+
+def test_monitor_speech_obs33() -> None:
+    P = props
+    sf = speech_format
+    s = sf.monitor_state_speech("BGM", P.MONITOR_AND_OUTPUT, True, True)
+    check("33 オン＋ミュートは自分だけと読む", "配信には乗らない" in s, s)
+    s = sf.monitor_state_speech("BGM", P.MONITOR_AND_OUTPUT, False, True)
+    check("33 オン＋解除は配信にもと読む", "配信にも乗る" in s, s)
+    s = sf.monitor_state_speech("BGM", P.MONITOR_NONE, True, True)
+    check("33 オフ＋ミュートはどちらにも届かない",
+          "自分にも聞こえず" in s and "配信にも乗りません" in s
+          and "配信に乗るが" not in s, s)
+    s = sf.monitor_state_speech("BGM", P.MONITOR_AND_OUTPUT, True, False)
+    check("32 は前と同じ文",
+          s == sf.monitor_changed_speech("BGM", P.MONITOR_AND_OUTPUT), s)
+    s = sf.monitor_result_speech("BGM", P.MONITOR_AND_OUTPUT, True, True)
+    check("ミュートしたことを添える",
+          "自分だけ聞く" in s and "ミュートしました" in s, s)
+    s = sf.monitor_result_speech("BGM", P.MONITOR_AND_OUTPUT, False, True)
+    check("解除したことを添える",
+          "自分も聞く" in s and "ミュートを解除しました" in s, s)
+    s = sf.monitor_result_speech("BGM", P.MONITOR_AND_OUTPUT, True, False)
+    check("ミュートを変えなければ添えない", "ミュートし" not in s, s)
+
+
 def test_settings_op() -> None:
     op = SettingsOp(op_id=1, kind="game_switch",
                     sources=["ゲームキャプチャ", "ゲーム音"],
@@ -536,6 +735,9 @@ def run() -> tuple[int, int]:
         test_media_speech,
         test_monitor,
         test_commands_monitor,
+        test_monitor_on_off_obs33,
+        test_apply_monitor_choice_obs33,
+        test_monitor_speech_obs33,
         test_settings_op,
         test_commands_settings,
         test_commands_apply_always_overlay,

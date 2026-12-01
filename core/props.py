@@ -36,11 +36,14 @@ MONITOR_NONE = "OBS_MONITORING_TYPE_NONE"
 MONITOR_ONLY = "OBS_MONITORING_TYPE_MONITOR_ONLY"
 MONITOR_AND_OUTPUT = "OBS_MONITORING_TYPE_MONITOR_AND_OUTPUT"
 MONITOR_CHOICES = [MONITOR_NONE, MONITOR_ONLY, MONITOR_AND_OUTPUT]
+# OBS 33 以降で、ミュートを読めず実際の行き先が分からないとき（選択肢ではない）
+MONITOR_UNREADABLE = "__monitor_unreadable__"
 # 内部名ではなく「何が起きるか」で読ませる（用語だけでは判断できないため）
 MONITOR_JP = {
     MONITOR_NONE: tr("オフ、配信に乗るが自分には聞こえない", "Off, sent to the stream but you do not hear it"),
     MONITOR_ONLY: tr("自分だけ聞く、配信には乗らない", "Monitor only, not sent to the stream"),
     MONITOR_AND_OUTPUT: tr("自分も聞く、配信にも乗る", "Monitor and output, you hear it and it is sent to the stream"),
+    MONITOR_UNREADABLE: tr("読めませんでした（ミュートの状態が分かりません）", "Could not be read (the mute state is unknown)"),
 }
 # 設定値ではなく専用APIで扱うので、キーは他と衝突しない名前にしておく
 MONITOR_KEY = "__monitor__"
@@ -207,6 +210,61 @@ MONITOR_SPEC = PropSpec(MONITOR_KEY, tr("音声モニタリング", "Audio monit
 def monitor_label(mon_type: str) -> str:
     """モニタリング設定を読み上げ用の日本語にする。"""
     return MONITOR_JP.get(mon_type, tr("不明", "unknown"))
+
+
+# ★OBS 33 から、モニタリングは「オン・オフ」だけになった。
+# WebSocket で MONITOR_ONLY を送っても MONITOR_AND_OUTPUT に
+# 置き換わり、音は配信・録画に乗る。読み出しも NONE か MONITOR_AND_OUTPUT
+# しか返さない。すでにオンのソースへ送ると何も起きず、知らせも来ない。
+# その代わり、ミュート中でもモニタリングの音は聞こえるようになった。
+# OBS 本体の「モニターのみ (出力はミュート)」もこの形。
+# そこで OBS 33 以降は「自分だけ聞く」を「モニタリングをオン＋ミュート」で
+# 表し、読むときもミュートと合わせて実際の音の行き先を言う。
+MONITOR_ON_OFF_SINCE = 33
+
+
+def obs_major_version(version: str) -> int:
+    """OBS の版の文字列（"33.0.3" など）から先頭の数を取る。読めなければ 0。"""
+    head = str(version or "").strip().split(".", 1)[0]
+    return int(head) if head.isdigit() else 0
+
+
+def monitor_is_on_off(obs_version: str) -> bool:
+    """この OBS のモニタリングが「オン・オフ」だけか（OBS 33 以降）。
+
+    版が分からないときは False（前からの扱い）にする。
+    """
+    return obs_major_version(obs_version) >= MONITOR_ON_OFF_SINCE
+
+
+def effective_monitor_type(mon_type: str, muted: bool, on_off: bool) -> str:
+    """読み出したモニタリングとミュートから、実際の音の行き先を返す。
+
+    OBS 33 以降で「オン」かつミュート中なら、自分には聞こえて配信には
+    乗らないので MONITOR_ONLY として扱う。それ以外は読み出した値のまま。
+    """
+    if on_off and muted and mon_type == MONITOR_AND_OUTPUT:
+        return MONITOR_ONLY
+    return mon_type
+
+
+def monitor_plan(chosen: str, on_off: bool) -> tuple[str, bool | None]:
+    """選んだモニタリングを、OBS へ送る (モニタリングの値, ミュート) にする。
+
+    ミュートが None のときはミュートを変えない。OBS 33 より前は今までどおり
+    モニタリングの値だけを送る。
+    - 自分だけ聞く: オンにしてミュートする
+    - 自分も聞く、配信にも乗る: オンにしてミュートを外す（外さないと配信に
+      乗らず、選んだ言葉と食い違う）
+    - オフ: オフにするだけ（ミュートを外すと、黙って配信に乗せてしまう）
+    """
+    if not on_off:
+        return chosen, None
+    if chosen == MONITOR_ONLY:
+        return MONITOR_AND_OUTPUT, True
+    if chosen == MONITOR_AND_OUTPUT:
+        return MONITOR_AND_OUTPUT, False
+    return MONITOR_NONE, None
 
 
 def specs_for_kind(kind: str) -> list[PropSpec]:

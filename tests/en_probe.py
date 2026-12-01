@@ -273,6 +273,13 @@ calls = [
                                    "OBS_MEDIA_STATE_PLAYING"),
     lambda: sf.mute_monitor_caveat(False, props.MONITOR_ONLY),
     lambda: sf.monitor_changed_speech("Music", props.MONITOR_NONE),
+    lambda: sf.monitor_state_speech("Music", props.MONITOR_NONE, True, True),
+    lambda: sf.monitor_state_speech(
+        "Music", props.MONITOR_AND_OUTPUT, True, True),
+    lambda: sf.monitor_result_speech(
+        "Music", props.MONITOR_AND_OUTPUT, True, True),
+    lambda: sf.monitor_result_speech(
+        "Music", props.MONITOR_AND_OUTPUT, False, True),
     lambda: sf.bgm_wrong_kind_speech("BGM"),
     lambda: sf.fmt_seconds(-1), lambda: sf.path_speech(""),
     lambda: sf.record_stopped_speech(""),
@@ -346,7 +353,7 @@ for row in sources.CREATABLE_KINDS:
     calls.append(lambda r=row: sf.source_kind_row(r))
 for row in filters.AUDIO_FILTER_KINDS:
     calls.append(lambda r=row: sf.filter_kind_row(r))
-for mon in props.MONITOR_CHOICES:
+for mon in props.MONITOR_CHOICES + [props.MONITOR_UNREADABLE]:
     calls.append(lambda m=mon: props.monitor_label(m))
 for kind, specs in props.PROP_TABLE.items():
     for spec in specs:

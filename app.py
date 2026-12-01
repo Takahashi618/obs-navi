@@ -9,6 +9,13 @@ OBS を起動し、ツールメニューから WebSocket サーバーを有効�
 """
 from __future__ import annotations
 
+if __name__ == "__main__":  # devlog
+    try:
+        import devlog
+        devlog.setup('OBSNavi')
+    except Exception:
+        pass
+
 import os
 import sys
 

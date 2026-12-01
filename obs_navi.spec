@@ -53,6 +53,10 @@ a = Analysis(
     excludes=[
         "tkinter", "unittest", "pydoc", "doctest",
         "numpy", "matplotlib", "PIL", "pytest",
+        # ★ビルドした PC の Python に usercustomize.py や sitecustomize.py が
+        #   あると、PyInstaller が exe に取り込む。中身はその PC だけの設定
+        #   （フォルダの場所など）で、配るものではない
+        "usercustomize", "sitecustomize",
     ],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,

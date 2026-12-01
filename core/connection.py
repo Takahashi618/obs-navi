@@ -13,12 +13,43 @@ import obsws_python as obs
 from obsws_python.error import OBSSDKError
 from obsws_python.subs import Subs
 
-from .config import Config
+from .config import Config, obs_in_safe_mode
 from .i18n import tr
 
 
 class ObsConnectError(Exception):
     """OBSへ接続できなかったことを表す。message は日本語の説明文。"""
+
+
+def safe_mode_message() -> str:
+    """OBS がセーフモードで WebSocket を止めているときの案内文。"""
+    return tr("OBSがセーフモードで動いているため、接続できません。"
+              "OBS 33 からは、セーフモードではWebSocketサーバーが起動しません。"
+              "OBSのヘルプメニューから「通常モードで再起動」を選び、"
+              "「はい」を押してください",
+              "Could not connect because OBS is running in Safe Mode. "
+              "Since OBS 33, the WebSocket server does not start in Safe Mode. "
+              "In the OBS Help menu, choose Restart in Normal Mode, "
+              "then choose Yes")
+
+
+def is_local_host(host: str) -> bool:
+    """接続先がこの PC か（OBS の記録とプロセスを手元で調べてよいか）。"""
+    h = str(host or "").strip().lower().strip("[]")
+    return h in ("", "localhost", "::1") or h.startswith("127.")
+
+
+def _unreachable(default: str, host: str = "localhost") -> str:
+    """つながらなかったときの文。セーフモードが原因ならそれを言う。
+
+    目で OBS の題名（「セーフモード」と出る）を見られないので、
+    「OBSが起動しているか確認してください」だけだと、動いているのに
+    なぜつながらないのか分からない。手元で調べられるのは、この PC の
+    OBS だけ。別の PC へつなぐ設定なら調べない。
+    """
+    if is_local_host(host) and obs_in_safe_mode():
+        return safe_mode_message()
+    return default
 
 
 class ObsConnection:
@@ -55,9 +86,9 @@ class ObsConnection:
             )
         except ConnectionRefusedError as exc:
             self.close()
-            raise ObsConnectError(
-                tr("OBSに接続できません。OBSが起動しているか確認してください", "Could not connect to OBS. Check that OBS is running")
-            ) from exc
+            raise ObsConnectError(_unreachable(
+                tr("OBSに接続できません。OBSが起動しているか確認してください", "Could not connect to OBS. Check that OBS is running"),
+                host)) from exc
         except OBSSDKError as exc:
             self.close()
             raise ObsConnectError(
@@ -65,7 +96,7 @@ class ObsConnection:
             ) from exc
         except OSError as exc:
             self.close()
-            raise ObsConnectError(tr(f"OBSに接続できません（{exc}）", f"Could not connect to OBS ({exc})")) from exc
+            raise ObsConnectError(_unreachable(tr(f"OBSに接続できません（{exc}）", f"Could not connect to OBS ({exc})"), host)) from exc
         except Exception as exc:  # noqa: BLE001
             # websocket-client の WebSocketTimeoutException 等は OSError の
             # 子ではないため、上の節では受からない。ここで受けないと UI 側へ
@@ -74,7 +105,7 @@ class ObsConnection:
             # 効くのにイベント読み上げだけが全滅する片肺状態になるので、
             # どの失敗でも必ず close() してから ObsConnectError に変換する。
             self.close()
-            raise ObsConnectError(tr(f"OBSに接続できません（{exc}）", f"Could not connect to OBS ({exc})")) from exc
+            raise ObsConnectError(_unreachable(tr(f"OBSに接続できません（{exc}）", f"Could not connect to OBS ({exc})"), host)) from exc
         if callbacks:
             self.events.callback.register(callbacks)
 

@@ -44,12 +44,36 @@ def next_db(current_db: float, delta_db: float, step_db: float = 1.0) -> float:
     return clamp_db(round(base + delta_db, 3))
 
 
+# 数値のあとに書かれていても読み飛ばす単位。長いものを先に見る
+# （"decibels" を "decibel" で切ると "s" が残って数値として読めなくなる）。
+DB_SUFFIXES = ("decibels", "decibel", "デシベル", "db")
+NUMBER_SUFFIXES = DB_SUFFIXES + (
+    "milliseconds", "millisecond", "ミリ秒", "ms",
+    "to 1", "対1", "percent", "パーセント", "%",
+    "pixels", "pixel", "ピクセル", "px")
+
+
 def parse_db_input(text: str) -> float | None:
     """入力された文字列を音量(dB)として解釈する。解釈できなければ None。
 
     受け付ける例: "5" "-10" "+5.1" "５" "-10dB" " 3 db "
     全角数字や単位付きも通す（数値入力ダイアログに手で打ち込むため）。
     範囲外は None ではなく端へ丸める（打ち間違いで拒否されるより親切）。
+    ★丸める先は音量の範囲。音量でない数値（フィルターのミリ秒や比率）に
+    使ってはいけない。そちらは parse_number を使い、項目の範囲で丸める
+    （0.20.1 までフィルターの設定がこれを使っていて、26 を超える値が
+    どれも 26 になっていた。レビューで判明）。
+    """
+    value = parse_number(text, DB_SUFFIXES)
+    return None if value is None else clamp_db(value)
+
+
+def parse_number(text: str, suffixes=NUMBER_SUFFIXES) -> float | None:
+    """入力された文字列を数値として解釈する。解釈できなければ None。
+
+    全角数字・全角の符号・後ろの単位（suffixes）を通す。範囲では丸めない
+    （丸めるのは呼ぶ側。音量なら parse_db_input、フィルターなら
+    filters.clamp）。
     """
     if text is None:
         return None
@@ -61,7 +85,7 @@ def parse_db_input(text: str) -> float | None:
         "０１２３４５６７８９＋－．", "0123456789+-."))
     # 単位や記号のゆらぎを落とす
     lowered = s.lower()
-    for suffix in ("decibel", "デシベル", "db"):
+    for suffix in suffixes:
         if lowered.endswith(suffix):
             s = s[: len(s) - len(suffix)]
             break
@@ -76,4 +100,4 @@ def parse_db_input(text: str) -> float | None:
         return None
     if value != value or value in (float("inf"), float("-inf")):
         return None  # NaN / inf は拒否
-    return clamp_db(round(value, 3))
+    return round(value, 3)

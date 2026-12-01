@@ -74,13 +74,13 @@ EXPECTED_DLLS = frozenset({
 })
 
 # exe がこれより古ければ作り直しが要る
-SOURCE_GLOBS = ("app.py", "version.py", "speech.py", "obs_navi.spec",
-                "core/*.py", "ui/*.py")
+SOURCE_GLOBS = ("app.py", "devlog.py", "version.py", "speech.py",
+                "obs_navi.spec", "core/*.py", "ui/*.py")
 
 # 同梱するソース（git で追跡しているもののうち、ここで始まるもの）。
 # ★開発中の確かめ用スクリプト、作業記録、利用者の設定
 #   （obs_navi_config.json）は入れない
-SOURCE_INCLUDE = ("app.py", "version.py", "speech.py", "obs_navi.spec",
+SOURCE_INCLUDE = ("app.py", "devlog.py", "version.py", "speech.py", "obs_navi.spec",
                   "LICENSE.txt", "README.md", "README.en.md", "core/", "ui/",
                   "tests/", "tools/", "docs/")
 

@@ -718,6 +718,47 @@ def monitor_changed_speech(name: str, mon_type: str) -> str:
     return tr(f"{name} の音声モニタリングを {monitor_label(mon_type)} にしました", f"Set audio monitoring of {name} to {monitor_label(mon_type)}")
 
 
+def monitor_state_speech(
+    name: str, mon_type: str, muted: bool, on_off: bool
+) -> str:
+    """モニタリングが変わったときの読み上げ文。
+
+    OBS 33 以降（on_off）は、読み出した値が「オン・オフ」だけなので、
+    ミュートと合わせて実際の音の行き先を言う（props.effective_monitor_type）。
+    オフでミュート中なら、どちらにも届かないことをそのまま言う
+    （「オフ、配信に乗る」と読むと嘘になる）。
+    """
+    from .props import MONITOR_NONE, effective_monitor_type
+
+    if not on_off:
+        return monitor_changed_speech(name, mon_type)
+    if mon_type == MONITOR_NONE and muted:
+        return tr(f"{name} の音声モニタリングをオフにしました。ミュート中なので、"
+                  "自分にも聞こえず、配信にも乗りません",
+                  f"Turned off audio monitoring of {name}. It is muted, so you "
+                  "do not hear it and it is not sent to the stream")
+    return monitor_changed_speech(
+        name, effective_monitor_type(mon_type, muted, True))
+
+
+def monitor_result_speech(
+    name: str, mon_type: str, muted: bool, mute_changed: bool
+) -> str:
+    """OBS 33 以降で、OBSナビからモニタリングを変えたときの読み上げ文。
+
+    「自分だけ聞く」「自分も聞く」はミュートも変えるので、変えたときは
+    そのことを添える（あとでミュートの状態を聞いて驚かないように）。
+    """
+    base = monitor_state_speech(name, mon_type, muted, True)
+    if not mute_changed:
+        return base
+    if muted:
+        return base + tr("。配信に乗らないよう、ミュートしました",
+                         ". Muted it so that it is not sent to the stream")
+    return base + tr("。配信に乗るよう、ミュートを解除しました",
+                     ". Unmuted it so that it is sent to the stream")
+
+
 def bgm_wrong_kind_speech(name: str) -> str:
     """既存ソースがメディアソースでないときの案内文。"""
     return (tr(f"{name} はアプリの音を取り込む設定です。"
@@ -884,8 +925,17 @@ def record_settings_summary(settings: dict) -> str:
         from .tracks import mask_to_tracks, track_list_text
         states = mask_to_tracks(tracks)
         text = track_list_text(states) if states is not None else ""
-        parts.append(tr(f"録画する音声 {text}", f"Recorded audio {text}") if text
-                     else tr(f"音声トラック {tracks}", f"Audio tracks {tracks}"))
+        if text:
+            parts.append(tr(f"録画する音声 {text}", f"Recorded audio {text}"))
+        elif states is not None:
+            # ★1本も無い（RecTracks が 0）。「音声トラック 0」と読むと
+            #   トラック0があるように聞こえ、音の無い録画になることが
+            #   伝わらない
+            parts.append(tr("録画するトラックがありません。"
+                            "このままだと音の無い録画になります",
+                            "No tracks are recorded. The recording will have no sound"))
+        else:
+            parts.append(tr(f"音声トラック {tracks}", f"Audio tracks {tracks}"))
     disk = settings.get("disk_free_mb")
     if isinstance(disk, (int, float)):
         parts.append(tr(f"空き容量 {_fmt_disk(disk)}", f"Free space {_fmt_disk(disk)}"))

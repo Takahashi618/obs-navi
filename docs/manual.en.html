@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>OBS Navi 0.20.1 Manual</title>
+<title>OBS Navi 0.21.1 Manual</title>
 <style>
 :root { color-scheme: light dark; }
 body {
@@ -24,7 +24,7 @@ code { font-family: Consolas, monospace; }
 </style>
 </head>
 <body>
-<h1>OBS Navi <span class="version">0.20.1</span> Manual</h1>
+<h1>OBS Navi <span class="version">0.21.1</span> Manual</h1>
 
 <p>Author: Takahashi. This is the English edition of the manual.</p>
 <p>OBS Navi is a tool for operating OBS Studio with a screen reader (NVDA or PC-Talker). Each chapter has a heading, so you can move through this document by headings.</p>
@@ -94,7 +94,7 @@ code { font-family: Consolas, monospace; }
 <h2 id="requirements">2. Requirements</h2>
 <ul>
 <li>Windows 10 or Windows 11 (64-bit). Developed and tested on Windows 11</li>
-<li>OBS Studio 28 or later (the versions with WebSocket built in). Developed and tested with OBS Studio 32.2. Some features, such as chapters, do not work in older versions, so use a version that is as new as possible</li>
+<li>OBS Studio 28 or later (the versions with WebSocket built in). Developed and tested with OBS Studio 32.2, and adapted to the changes in OBS Studio 33.0 (monitoring and Safe Mode; see 9.4 and chapter 15). Some features, such as chapters, do not work in older versions, so use a version that is as new as possible</li>
 <li>A screen reader: NVDA or PC-Talker</li>
 <li>No installation is needed, and no administrator rights are needed</li>
 </ul>
@@ -137,11 +137,11 @@ code { font-family: Consolas, monospace; }
 <ol>
 <li>Start OBS Studio first.</li>
 <li>Start OBSNavi.exe in the OBS Navi folder.</li>
-<li>First it reads "OBS Navi version <span class="version">0.20.1</span> status". This is the version of OBS Navi you started.</li>
+<li>First it reads "OBS Navi version <span class="version">0.21.1</span> status". This is the version of OBS Navi you started.</li>
 <li>If it then reads something like "Connected to OBS. Not streaming, Not recording, Current scene …", you are ready.</li>
 </ol>
 <p>If a "Windows protected your PC" screen appears, press Tab to move to More info and press Enter, then press Tab to move to the Run anyway button and press Enter. This appears because the app has no digital signature; it does not mean anything is wrong with this package.</p>
-<p>If you start OBS later, choose Reconnect to OBS in the Tools menu. If OBS exits first, OBS Navi reads "OBS has exited. Start OBS, then reconnect".</p>
+<p>If you start OBS later, choose Reconnect to OBS in the Tools menu. If OBS Navi seems connected but actions do not work or speech has stopped, the same item reconnects (it closes the current connection and connects again). If OBS exits first, OBS Navi reads "OBS has exited. Start OBS, then reconnect".</p>
 
 <h3 id="setup-exit">3.4 Exit</h3>
 <p>Press Alt+F4, or choose Exit in the Stream and Record menu. No confirmation appears.</p>
@@ -151,7 +151,7 @@ code { font-family: Consolas, monospace; }
 <h2 id="screen">4. The window</h2>
 <p>The OBS Navi window has 6 fields. Tab moves through them from top to bottom (Shift+Tab moves backward). When OBS Navi starts, you are in the first field, the status.</p>
 <ol>
-<li><strong>Status</strong> (a read-only field). Its name is "OBS Navi version <span class="version">0.20.1</span> status". It holds the streaming and recording state and the current scene, or the reason if the connection failed.</li>
+<li><strong>Status</strong> (a read-only field). Its name is "OBS Navi version <span class="version">0.21.1</span> status". It holds the streaming and recording state and the current scene, or the reason if the connection failed.</li>
 <li><strong>Stream and record</strong> (a list with 4 items): Start streaming, Stop streaming, Start recording, and Stop recording. Choose with Up and Down Arrow and press Enter to run. Each item includes its key (for example, "Start streaming Ctrl+S").</li>
 <li><strong>Scene list</strong>. Enter switches to the selected scene. Selecting alone does not switch.</li>
 <li><strong>Source list</strong>. The sources in the scene selected in the scene list. Each row reads the name and whether it is shown, such as "Game Capture shown". Enter toggles between shown and hidden. If you select another scene in the scene list, you can check its contents without changing what is on air.</li>
@@ -356,6 +356,7 @@ code { font-family: Consolas, monospace; }
 <h3>9.1 Mute</h3>
 <p>Press Enter in the audio input list to toggle mute.</p>
 <p>Mute only keeps the sound out of the stream and the recording. A source with monitoring on is still heard by you when muted. Conversely, a source set to Monitor only is not sent to the stream even when unmuted. In both cases, OBS Navi adds a note when it reads the change.</p>
+<p>In OBS 33 and later, Monitor only is done with mute (9.4). So if you unmute a source set to Monitor only, it becomes Monitor and output.</p>
 
 <h3>9.2 Volume</h3>
 <ul>
@@ -378,6 +379,14 @@ code { font-family: Consolas, monospace; }
 <li>Monitor and output, you hear it and it is sent to the stream</li>
 </ul>
 <p>Where it is heard (which speakers or headphones) is set with Monitoring Device in OBS, Settings, Audio.</p>
+<p><strong>How it works in OBS 33 and later.</strong> Since OBS 33, monitoring in OBS is only on or off, and the Monitor Only setting is gone. Instead, you now hear a monitored source even while it is muted. So in OBS 33 and later, OBS Navi works like this:</p>
+<ul>
+<li>Choosing Monitor only, not sent to the stream turns monitoring on and mutes the source</li>
+<li>Choosing Monitor and output turns monitoring on and unmutes the source</li>
+<li>Choosing Off turns monitoring off. It does not change mute</li>
+</ul>
+<p>When it changes mute, it says so ("Muted it so that it is not sent to the stream"). The current setting is also read as where the sound actually goes, taking mute into account.</p>
+<p><strong>If you updated from OBS 32 or earlier.</strong> A source that was set to Monitor Only in OBS 32 or earlier has monitoring on when opened in OBS 33, and is now also sent to the stream and the recording. If you have such a source, choose Monitor only, not sent to the stream again in its source settings before you stream.</p>
 
 <h3 id="sr-voice">9.5 Sending screen reader voices to the stream</h3>
 <p>By default, you can send the NVDA voice and the PC-Talker voice to the stream, or keep them out, separately.</p>
@@ -638,6 +647,8 @@ code { font-family: Consolas, monospace; }
 <dl>
 <dt>It reads "Could not connect to OBS. Check that OBS is running"</dt>
 <dd>Check that OBS is running and that the WebSocket server is enabled (3.1). If you started OBS later, choose Reconnect to OBS in the Tools menu.</dd>
+<dt>It reads "Could not connect because OBS is running in Safe Mode"</dt>
+<dd>If OBS did not shut down properly last time, it asks whether to run in Safe Mode when it starts. If you choose Run in Safe Mode, the WebSocket server does not start (since OBS 33), so OBS Navi cannot connect. In the OBS Help menu (Alt+H), choose Restart in Normal Mode, then choose Yes. When OBS has restarted, choose Reconnect to OBS in the Tools menu. Next time it asks, choose Run in Normal Mode.</dd>
 <dt>It reads "Could not get the WebSocket password"</dt>
 <dd>In OBS, WebSocket Server Settings, check Enable Authentication, make sure there is a server password, and close with OK. Then choose Reconnect to OBS.</dd>
 <dt>It reads "Authentication with OBS failed"</dt>

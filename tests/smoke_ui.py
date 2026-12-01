@@ -14,6 +14,7 @@
 import io
 import os
 import sys
+import time
 
 os.environ["OBSNAVI_SILENT"] = "1"
 os.environ["OBSNAVI_LANG"] = "ja"
@@ -23,6 +24,7 @@ import wx  # noqa: E402
 
 import speech  # noqa: E402
 import ui.main_frame as mf  # noqa: E402
+from core import props  # noqa: E402
 from core.config import Config  # noqa: E402
 from core.connection import ObsConnectError  # noqa: E402
 from core.state import AudioInput, Snapshot  # noqa: E402
@@ -345,6 +347,24 @@ sent.clear()
 kf.on_char_hook(FakeKey(ord("R"), wx.MOD_CONTROL, repeat=True))
 check("押しっぱなしのリピートでは送らない", sent == [], str(sent))
 
+# ★スクリーンリーダー音声のキーも押しっぱなしでは動かさない。長めに押すと
+#   ミュートが何度も切り替わり、声が配信に乗っているか分からなくなる
+_sr_code = next(iter(kf._sr_key_codes), None)
+if _sr_code is None:
+    check("スクリーンリーダー音声のキーがある", False, "sr_sources が空")
+else:
+    _sr_hits = []
+    _saved_toggle_sr = kf.toggle_sr_source
+    kf.toggle_sr_source = lambda source: _sr_hits.append(source.get("name"))
+    kf.on_char_hook(FakeKey(_sr_code))
+    check("スクリーンリーダー音声のキーで1回切り替える",
+          len(_sr_hits) == 1, str(_sr_hits))
+    _ev = FakeKey(_sr_code, repeat=True)
+    kf.on_char_hook(_ev)
+    check("スクリーンリーダー音声のキーも押しっぱなしでは切り替えない",
+          len(_sr_hits) == 1 and not _ev.skipped, str(_sr_hits))
+    kf.toggle_sr_source = _saved_toggle_sr
+
 kf.Show()
 kf.Raise()
 kf.output_list.SetFocus()
@@ -444,6 +464,42 @@ check("録画しないときは書いて読み直す",
 check("次の録画から効くと言う",
       any("次の録画から" in t for t in said2), str(said2))
 
+# ★書く直前に読み直す。画面を開いたときの並び（info）を土台にすると、
+#   その間に OBS 本体で変えられた分を巻き戻す
+_stale = {"section": "AdvOut", "tracks": tuple(_fake["rec"]), "quality": ""}
+_fake["rec"][5] = True             # OBS 本体でトラック6を足した
+_fake["writes"].clear()
+got = frame.apply_record_track(_stale, 5, False)
+check("OBS本体で変えた分を巻き戻さない",
+      got == (True, True, True, True, False, True), str(got))
+
+# ★読めなかったら書かない。「全部オフ」とみなして1本だけ立てると、
+#   もとの設定を消してしまう
+_real_fetch_rec = mf.commands.fetch_record_tracks
+mf.commands.fetch_record_tracks = lambda _c: {
+    "section": "SimpleOutput", "tracks": None, "quality": ""}
+_fake["writes"].clear()
+said2.clear()
+check("読めなかったら録画のトラックを書かない",
+      frame.apply_record_track(_stale, 3, True) is None
+      and _fake["writes"] == [], str(_fake["writes"]))
+check("読めなかったと言う",
+      any("読めなかった" in t for t in said2), str(said2))
+pd.commands.fetch_record_tracks = mf.commands.fetch_record_tracks
+_lost = pd.RecordTracksDialog(frame)
+check("読めていない行をオフと読まない",
+      "読めませんでした" in _lost.prop_list.GetString(0)
+      and "オフ" not in _lost.prop_list.GetString(0),
+      _lost.prop_list.GetString(0))
+_lost.prop_list.SetSelection(2)
+_lost.activate_selected()
+check("読めていない行は入り切りしない", _fake["writes"] == [],
+      str(_fake["writes"]))
+_lost.Destroy()
+mf.commands.fetch_record_tracks = _real_fetch_rec
+_fake["rec"] = [True, True, True, True, True, False]   # 後ろの確かめ用に戻す
+_fake["writes"].clear()
+
 # 録画のトラック設定の画面（リスト1本。1行1トラック）
 pd.commands.fetch_record_tracks = mf.commands.fetch_record_tracks
 rdlg = pd.RecordTracksDialog(frame)
@@ -484,6 +540,186 @@ check("音声入力一覧の操作メニューにも入口",
 for _n, _fn in _saved_cmd.items():
     setattr(mf.commands, _n, _fn)
 pd.commands.fetch_record_tracks = _saved_cmd["fetch_record_tracks"]
+
+# --- OBS 33 のモニタリング（オン・オフだけ。自分だけ聞く＝オン＋ミュート） ---
+_saved_mon = {n: getattr(mf.commands, n) for n in (
+    "apply_monitor_choice", "set_monitor_type", "fetch_monitor_type",
+    "fetch_mute", "fetch_obs_version")}
+_mon_sent = []
+
+
+def _fake_apply(_c, name, chosen, done=None):
+    _mon_sent.append(("apply", name, chosen))
+    if done is not None:
+        done.extend(["mute", "monitor"])
+    return props.MONITOR_AND_OUTPUT, True, True
+
+
+mf.commands.apply_monitor_choice = _fake_apply
+mf.commands.set_monitor_type = (
+    lambda _c, name, mon: _mon_sent.append(("set", name, mon)))
+mf.commands.fetch_monitor_type = lambda _c, name: props.MONITOR_AND_OUTPUT
+mf.commands.fetch_mute = lambda _c, name: True
+frame.conn.req = object()
+
+frame.snapshot.obs_version = "32.2.2"
+said2.clear()
+frame.apply_monitor_change("BGM", props.MONITOR_ONLY)
+check("OBS 32 は値を送るだけ（読み上げは知らせ側）",
+      _mon_sent == [("set", "BGM", props.MONITOR_ONLY)] and said2 == [],
+      f"{_mon_sent} {said2}")
+check("OBS 32 は読み出しをそのまま使う",
+      frame.read_monitor_type("BGM") == props.MONITOR_AND_OUTPUT)
+
+frame.snapshot.obs_version = "33.0.3"
+_mon_sent.clear()
+said2.clear()
+frame.apply_monitor_change("BGM", props.MONITOR_ONLY)
+check("OBS 33 はミュートと合わせて送る",
+      _mon_sent == [("apply", "BGM", props.MONITOR_ONLY)], str(_mon_sent))
+check("OBS 33 は結果を1回読む",
+      len(said2) == 1 and "自分だけ聞く" in said2[0]
+      and "ミュートしました" in said2[0], str(said2))
+check("OBS 33 はミュートと合わせた行き先を読む",
+      frame.read_monitor_type("BGM") == props.MONITOR_ONLY)
+# 返ってくる知らせ（ミュートとモニタリング）は読まない
+said2.clear()
+frame._apply_mute_changed("BGM", True)
+frame._apply_monitor_changed("BGM", props.MONITOR_AND_OUTPUT)
+check("自分で変えた分の知らせは読まない", said2 == [], str(said2))
+check("ミュートの状態は覚える", frame._muted.get("BGM") is True)
+# 2回目からは本物の知らせ（OBS 本体のボタンなど）なので読む
+frame._apply_monitor_changed("BGM", props.MONITOR_AND_OUTPUT)
+check("OBS 本体で変えた知らせは、ミュートと合わせて読む",
+      len(said2) == 1 and "自分だけ聞く" in said2[0], str(said2))
+said2.clear()
+frame._apply_mute_changed("BGM", False)
+check("本物のミュートの知らせは読む",
+      any("ミュートを解除しました" in t for t in said2), str(said2))
+# 期限を過ぎた分は黙らせない
+frame._expect_monitor_echo("BGM", ["monitor"])
+frame._monitor_echo[("BGM", "monitor")] = time.monotonic() - 1
+said2.clear()
+frame._apply_monitor_changed("BGM", props.MONITOR_NONE)
+check("期限切れの抑えは効かない", len(said2) == 1, str(said2))
+
+# 版は接続ごとに覚え、状態の読み直しで版だけ読めなくても空にしない
+frame._obs_version = ""
+_snap = Snapshot(connected=True)
+_snap.obs_version = "33.0.3"
+frame.apply_snapshot(_snap)
+_snap2 = Snapshot(connected=True)  # 版だけ読めなかった読み直し
+frame.apply_snapshot(_snap2)
+check("版だけ読めなくても覚えている版を使う",
+      frame.monitor_on_off() and frame.snapshot.obs_version == "33.0.3",
+      frame.snapshot.obs_version)
+
+# 版が分からないまま変えない（前の送り方だと OBS 33 で配信に乗る）
+frame._obs_version = ""
+frame.snapshot.obs_version = ""
+mf.commands.fetch_obs_version = lambda _c: ""
+_mon_sent.clear()
+said2.clear()
+_errors = []
+_saved_error = speech.error
+speech.error = lambda text, *a, **k: _errors.append(text)
+ok = frame.apply_monitor_change("BGM", props.MONITOR_ONLY)
+check("版が分からなければ断る",
+      ok is False and _mon_sent == [] and any("版が分からない" in e for e in _errors),
+      f"{ok} {_mon_sent} {_errors}")
+# 聞き直して分かれば、その版で送る
+mf.commands.fetch_obs_version = lambda _c: "33.0.3"
+_errors.clear()
+ok = frame.apply_monitor_change("BGM", props.MONITOR_ONLY)
+check("版を聞き直して分かれば送る",
+      ok is True and _mon_sent == [("apply", "BGM", props.MONITOR_ONLY)],
+      f"{ok} {_mon_sent} {_errors}")
+speech.error = _saved_error
+
+# ミュートを読めなければ、行き先を推さずに「読めませんでした」
+mf.commands.fetch_mute = lambda _c, name: None
+check("ミュートを読めなければ分からないと出す",
+      frame.read_monitor_type("BGM") == props.MONITOR_UNREADABLE)
+mf.commands.fetch_mute = lambda _c, name: True
+
+# 設定画面: 選ぶ前と比べる前に読み直す（画面を開いている間にミュートが
+# 変わっても「変更はありません」と断らない）
+_state = {"mon": props.MONITOR_ONLY}
+_saved_read = frame.read_monitor_type
+_saved_apply_change = frame.apply_monitor_change
+_applied = []
+frame.read_monitor_type = lambda name: _state["mon"]
+
+
+def _fake_change(name, chosen):
+    _applied.append((name, chosen))
+    _state["mon"] = chosen
+    return True
+
+
+frame.apply_monitor_change = _fake_change
+_saved_pd_cmds = {n: getattr(pd.commands, n) for n in (
+    "fetch_merged_settings", "fetch_property_items",
+    "fetch_input_audio_tracks", "fetch_media_status")}
+pd.commands.fetch_merged_settings = lambda c, n, k: {}
+pd.commands.fetch_property_items = lambda c, n, k: []
+pd.commands.fetch_input_audio_tracks = lambda c, n: None
+pd.commands.fetch_media_status = lambda c, n: ("", None, None)
+_dlg = pd.SourcePropDialog(frame, "BGM", "ffmpeg_source")
+check("開いたときの行き先", _dlg.monitor_type == props.MONITOR_ONLY,
+      _dlg.monitor_type)
+
+
+class _FakeChoice:
+    pick = 0
+
+    def __init__(self, *a, **k):
+        pass
+
+    def SetSelection(self, i):
+        pass
+
+    def ShowModal(self):
+        return wx.ID_OK
+
+    def GetSelection(self):
+        return _FakeChoice.pick
+
+    def Destroy(self):
+        pass
+
+
+_saved_choice = pd.wx.SingleChoiceDialog
+pd.wx.SingleChoiceDialog = _FakeChoice
+# 開いている間に OBS 本体でミュートが外れた（実際は配信に乗っている）
+_state["mon"] = props.MONITOR_AND_OUTPUT
+_FakeChoice.pick = props.MONITOR_CHOICES.index(props.MONITOR_ONLY)
+said2.clear()
+_dlg._choose_monitor()
+check("古い値と比べて断らず、自分だけ聞くを送る",
+      _applied == [("BGM", props.MONITOR_ONLY)], f"{_applied} {said2}")
+check("送ったあとの行き先を出す", _dlg.monitor_type == props.MONITOR_ONLY,
+      _dlg.monitor_type)
+# 失敗しても読み直す（OBS 33 では片方だけ変わっていることがある）
+_applied.clear()
+frame.apply_monitor_change = lambda name, chosen: (
+    _state.update(mon=props.MONITOR_ONLY) or False)
+_state["mon"] = props.MONITOR_NONE
+_dlg.monitor_type = props.MONITOR_NONE
+_FakeChoice.pick = props.MONITOR_CHOICES.index(props.MONITOR_AND_OUTPUT)
+_dlg._choose_monitor()
+check("失敗しても読み直して実際の行き先を出す",
+      _dlg.monitor_type == props.MONITOR_ONLY, _dlg.monitor_type)
+pd.wx.SingleChoiceDialog = _saved_choice
+_dlg.Destroy()
+for _n, _fn in _saved_pd_cmds.items():
+    setattr(pd.commands, _n, _fn)
+frame.read_monitor_type = _saved_read
+frame.apply_monitor_change = _saved_apply_change
+
+for _n, _fn in _saved_mon.items():
+    setattr(mf.commands, _n, _fn)
+frame.snapshot.obs_version = ""
 speech.speak = _saved_speak2
 speech.warn = _saved_warn
 

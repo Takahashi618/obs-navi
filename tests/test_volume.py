@@ -13,6 +13,7 @@ from core.volume import (  # noqa: E402
     clamp_db,
     next_db,
     parse_db_input,
+    parse_number,
 )
 
 _results: list[tuple[str, bool, str]] = []
@@ -167,6 +168,32 @@ def test_parse_db_input_clamps() -> None:
           str(parse_db_input("-500")))
 
 
+def test_parse_number() -> None:
+    # ★音量でない数値（フィルターのミリ秒・比率）用。音量の範囲で丸めない。
+    #   0.20.1 までフィルターの設定が parse_db_input を使っていて、
+    #   100 ミリ秒と入れても 26 になっていた
+    check("26 を超えても丸めない", parse_number("100") == 100.0,
+          str(parse_number("100")))
+    check("大きい値もそのまま", parse_number("1000") == 1000.0,
+          str(parse_number("1000")))
+    check("負の値", parse_number("-96") == -96.0, str(parse_number("-96")))
+    check("ミリ秒つき", parse_number("100ミリ秒") == 100.0,
+          str(parse_number("100ミリ秒")))
+    check("英語のミリ秒つき", parse_number("100 milliseconds") == 100.0,
+          str(parse_number("100 milliseconds")))
+    check("比率の単位つき", parse_number("10対1") == 10.0,
+          str(parse_number("10対1")))
+    check("英語の比率の単位つき", parse_number("10 to 1") == 10.0,
+          str(parse_number("10 to 1")))
+    check("全角数字", parse_number("１００") == 100.0,
+          str(parse_number("１００")))
+    check("読めなければ None", parse_number("abc") is None)
+    check("空なら None", parse_number("") is None)
+    check("nan は拒否", parse_number("nan") is None)
+    check("英語の複数形のデシベル", parse_db_input("5 decibels") == 5.0,
+          str(parse_db_input("5 decibels")))
+
+
 def run() -> tuple[int, int]:
     for fn in (
         test_clamp,
@@ -180,6 +207,7 @@ def run() -> tuple[int, int]:
         test_parse_db_input,
         test_parse_db_input_rejects,
         test_parse_db_input_clamps,
+        test_parse_number,
     ):
         try:
             fn()

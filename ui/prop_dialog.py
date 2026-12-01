@@ -118,7 +118,8 @@ class SourcePropDialog(wx.Dialog):
                     for it in items}
         # 音声モニタリングは設定値ではなく専用APIなので別に読む。
         # 取れた＝音声を持つ入力、なので行を出すかの判定も兼ねる。
-        self.monitor_type = commands.fetch_monitor_type(client, self.source_name)
+        # OBS 33 以降はミュートと合わせた実際の行き先にする
+        self.monitor_type = self.frame.read_monitor_type(self.source_name)
         # 録画の音声トラック（トラック1〜6のオン・オフ）。音声を持たない
         # 入力では None（行を出さない）
         self.input_tracks = commands.fetch_input_audio_tracks(
@@ -263,12 +264,25 @@ class SourcePropDialog(wx.Dialog):
 
     def _apply(self, patch: dict, labels) -> None:
         """設定変更を投げる。読み上げはフレーム側のイベントで行う。"""
-        ok = self.frame.apply_props_change(self.source_name, patch, labels)
+        ok = self.frame.apply_props_change(
+            self.source_name, patch, labels, on_rejected=self._on_rejected)
         if ok:
             # 送った値で手元の表示を更新する（OBSの反映は映像ソースだと
             # 1フレーム遅れるので、読み直しに頼らず楽観的に更新する）
             self.settings.update(patch)
             self._refresh_list()
+
+    def _on_rejected(self) -> None:
+        """OBS が設定を受け付けなかったとき（フレームが確かめて呼ぶ）。
+
+        ★上で先に書き換えた行を、OBS の実際の値へ戻す。戻さないと
+        「変わりませんでした」と警告されたのに、一覧は変わった値を
+        読み続ける（「読み直す」を押すまで直らなかった。レビューで判明）。
+        """
+        if not self:
+            return  # 確かめ終わる前にダイアログが閉じられた
+        self._load_state()
+        self._refresh_list()
 
     def _toggle_bool(self, spec) -> None:
         new_value = not bool(self.settings.get(spec.key))
@@ -419,8 +433,22 @@ class SourcePropDialog(wx.Dialog):
             self.input_tracks = states
             self._refresh_list()
 
+    def _reread_monitor(self) -> None:
+        """モニタリングを OBS から読み直して、行を合わせる。
+
+        ★OBS 33 以降はミュートで行き先が変わる。画面を開いている間に
+        グローバルキーや OBS 本体でミュートが変わると、覚えている値が
+        古くなり、「変更はありません」と断ったまま配信に乗ってしまう。
+        読めなかったとき（空文字）は覚えている値を残す。
+        """
+        fresh = self.frame.read_monitor_type(self.source_name)
+        if fresh and fresh != self.monitor_type:
+            self.monitor_type = fresh
+            self._refresh_list()
+
     def _choose_monitor(self) -> None:
         """音声モニタリング（自分の耳に返すか）を選ぶ。"""
+        self._reread_monitor()
         choices = props.MONITOR_CHOICES
         rows = [props.monitor_label(m) for m in choices]
         try:
@@ -442,11 +470,22 @@ class SourcePropDialog(wx.Dialog):
         if not (0 <= idx < len(choices)):
             return
         chosen = choices[idx]
+        # 選んでいる間に変わったかもしれないので、比べる直前にも読み直す
+        self._reread_monitor()
         if chosen == self.monitor_type:
             speech.speak(tr("変更はありません", "No changes"), interrupt=True)
             return
         ok = self.frame.apply_monitor_change(self.source_name, chosen)
-        if ok:
+        if self.frame.monitor_on_off():
+            # OBS 33 以降はミュートも変わる。途中で失敗したときも、
+            # 片方だけ変わっていることがあるので、成否によらず読み直す
+            fresh = self.frame.read_monitor_type(self.source_name)
+            if fresh:
+                self.monitor_type = fresh
+            elif ok:
+                self.monitor_type = chosen
+            self._refresh_list()
+        elif ok:
             self.monitor_type = chosen
             self._refresh_list()
 
@@ -648,16 +687,18 @@ class FilterPropDialog(wx.Dialog):
             finally:
                 dlg.Destroy()
                 self.focus_list()
-        # 音量の数値入力と同じ解釈を使う（全角・単位付きも通す）
-        parsed = volume.parse_db_input(text)
+        # 全角・単位付きも通す。★音量用の parse_db_input は使わない
+        # （音量の範囲 -100〜+26 に丸めるので、ミリ秒や比率が 26 で
+        # 頭打ちになる。0.20.1 までの不具合）。丸めるのは下の filters.clamp
+        parsed = volume.parse_number(text)
         if parsed is None:
             speech.error(
                 tr("数値として読み取れませんでした。5 や マイナス10 のように"
                    "入力してください",
                    "Could not read that as a number. Enter something like 5 or -10"))
             return
-        # 範囲外は拒否せず端へ丸める（打ち間違いで弾かれるより親切。
-        # 音量の parse_db_input と同じ方針）
+        # 範囲外は拒否せず、その項目の端へ丸める（打ち間違いで弾かれる
+        # より親切。音量の数値入力と同じ方針）
         self._apply(spec, filters.clamp(spec, parsed))
 
     def _choose(self, spec) -> None:
@@ -1375,8 +1416,14 @@ class RecordTracksDialog(wx.Dialog):
 
     def _build_rows(self) -> list[str]:
         states = self._states()
-        labels = [speech_format.record_track_row(n, states[n - 1])
-                  for n in tracks.TRACK_NUMBERS]
+        if self.info.get("tracks") is None:
+            # ★読めていないのに「オフ」と読まない（実際はオンかもしれない）
+            labels = [tr(f"トラック{n}を録画する、読めませんでした",
+                         f"Record track {n}, could not be read")
+                      for n in tracks.TRACK_NUMBERS]
+        else:
+            labels = [speech_format.record_track_row(n, states[n - 1])
+                      for n in tracks.TRACK_NUMBERS]
         labels.append(tr("割り当てをまとめて読む", "Read the whole assignment"))
         labels.append(tr("おすすめの割り当てを聞く", "Hear the recommended assignment"))
         return labels
@@ -1416,9 +1463,17 @@ class RecordTracksDialog(wx.Dialog):
             return
         if idx < tracks.TRACK_COUNT:
             number = idx + 1
+            if self.info.get("tracks") is None:
+                # 読めていない行は入り切りできない（今の向きが分からない）
+                speech.warn(tr("録画するトラックを読めていません。"
+                               "読み直すボタンを押してください",
+                               "The recorded tracks could not be read. Press the Reload button"))
+                return
             states = self.frame.apply_record_track(
                 self.info, number, not self._states()[idx])
             if states is not None:
+                # ★フレームは書く直前に読み直している。OBS 本体で変えられた
+                #   ほかのトラックも、ここで一覧に反映される
                 self.info = dict(self.info, tracks=states)
                 self._refresh_list()
         elif idx == tracks.TRACK_COUNT:

@@ -36,18 +36,123 @@ def default_config_path() -> Path:
     return app_dir() / CONFIG_FILENAME
 
 
-def obs_websocket_config_path() -> Path:
-    """OBS本体の obs-websocket 設定ファイルの場所（OS別）。"""
+def obs_config_dir() -> Path:
+    """OBS本体の設定フォルダ（OS別）。"""
     if sys.platform == "win32":
-        base = Path(os.environ.get("APPDATA", ""))
-        return (base / "obs-studio" / "plugin_config"
-                / "obs-websocket" / "config.json")
+        return Path(os.environ.get("APPDATA", "")) / "obs-studio"
     if sys.platform == "darwin":
         return (Path.home() / "Library" / "Application Support"
-                / "obs-studio" / "plugin_config"
-                / "obs-websocket" / "config.json")
-    return (Path.home() / ".config" / "obs-studio" / "plugin_config"
+                / "obs-studio")
+    return Path.home() / ".config" / "obs-studio"
+
+
+def obs_websocket_config_path() -> Path:
+    """OBS本体の obs-websocket 設定ファイルの場所（OS別）。"""
+    return (obs_config_dir() / "plugin_config"
             / "obs-websocket" / "config.json")
+
+
+# OBS 33 から、セーフモードでは WebSocket サーバーが起動しない。
+# そのとき OBS の記録に次の行が残る。終了すると記録の終わりに
+# SHUTDOWN の行が出る。
+SAFE_MODE_LOG_MARK = b"OBS is in Safe Mode. WebSocket server will not be started."
+SHUTDOWN_LOG_MARK = b"==== Shutting down"
+_LOG_HEAD_BYTES = 256 * 1024
+_LOG_TAIL_BYTES = 64 * 1024
+
+
+def safe_mode_in_log(logs_dir: Path | None = None) -> bool:
+    """いちばん新しい OBS の記録が、セーフモードで WebSocket を止めたままか。
+
+    SAFE_MODE_LOG_MARK があり、まだ終了の行が無ければ True。読めないときは
+    False（分からないことは言わない）。セーフモードの行は起動の直後に出るので
+    頭だけ、終了の行は終わりに出るので末尾だけを読む（長く動かした記録でも
+    軽く済む）。★OBS が落ちたときも終了の行は出ないので、これだけでは
+    「今動いている」とは言えない（obs_in_safe_mode がプロセスも見る）。
+    """
+    d = logs_dir if logs_dir is not None else obs_config_dir() / "logs"
+    try:
+        logs = [p for p in d.glob("*.txt") if p.is_file()]
+        if not logs:
+            return False
+        newest = max(logs, key=lambda p: p.stat().st_mtime)
+        with newest.open("rb") as f:
+            head = f.read(_LOG_HEAD_BYTES)
+            size = f.seek(0, os.SEEK_END)
+            f.seek(max(0, size - _LOG_TAIL_BYTES))
+            tail = f.read()
+    except OSError:
+        return False
+    return SAFE_MODE_LOG_MARK in head and SHUTDOWN_LOG_MARK not in tail
+
+
+# OBS 本体の実行ファイル名（Windows）。小文字で比べる
+OBS_PROCESS_NAMES = {"obs64.exe", "obs32.exe", "obs.exe"}
+
+
+def obs_process_running() -> bool | None:
+    """OBS 本体のプロセスが動いているか。分からなければ None。
+
+    Windows だけ調べる（ほかの OS では None）。tasklist を呼ぶと窓の無い
+    exe から一瞬黒い窓が出ることがあるので、Windows の API で直接数える。
+    """
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class PROCESSENTRY32W(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", wintypes.DWORD),
+                ("cntUsage", wintypes.DWORD),
+                ("th32ProcessID", wintypes.DWORD),
+                ("th32DefaultHeapID", ctypes.c_size_t),
+                ("th32ModuleID", wintypes.DWORD),
+                ("cntThreads", wintypes.DWORD),
+                ("th32ParentProcessID", wintypes.DWORD),
+                ("pcPriClassBase", ctypes.c_long),
+                ("dwFlags", wintypes.DWORD),
+                ("szExeFile", ctypes.c_wchar * 260),
+            ]
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        entry_p = ctypes.POINTER(PROCESSENTRY32W)
+        k32.Process32FirstW.argtypes = [wintypes.HANDLE, entry_p]
+        k32.Process32FirstW.restype = wintypes.BOOL
+        k32.Process32NextW.argtypes = [wintypes.HANDLE, entry_p]
+        k32.Process32NextW.restype = wintypes.BOOL
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        snap = k32.CreateToolhelp32Snapshot(0x00000002, 0)  # TH32CS_SNAPPROCESS
+        if not snap or snap == wintypes.HANDLE(-1).value:
+            return None
+        try:
+            entry = PROCESSENTRY32W()
+            entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+            ok = k32.Process32FirstW(snap, ctypes.byref(entry))
+            while ok:
+                if entry.szExeFile.lower() in OBS_PROCESS_NAMES:
+                    return True
+                ok = k32.Process32NextW(snap, ctypes.byref(entry))
+        finally:
+            k32.CloseHandle(snap)
+        return False
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def obs_in_safe_mode(logs_dir: Path | None = None) -> bool:
+    """OBS がセーフモードで動いていて、WebSocket が止まっているか。
+
+    記録がセーフモードのままで、OBS のプロセスが動いているときだけ True。
+    プロセスが無いと分かれば False（セーフモードのまま落ちた記録が残って
+    いるだけ）。プロセスを調べられない OS では記録だけで決める。
+    """
+    if not safe_mode_in_log(logs_dir):
+        return False
+    return obs_process_running() is not False
 
 
 def _default_sr_sources() -> list:

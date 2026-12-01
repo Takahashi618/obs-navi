@@ -115,6 +115,12 @@ def test_speech() -> None:
     summary = speech_format.record_settings_summary({"tracks": "15"})
     check("録画設定の確認はトラックの番号で読む",
           "トラック1から4" in summary and "15" not in summary, summary)
+    # ★1本も無いとき「音声トラック 0」と読まない（トラック0があるように
+    #   聞こえ、音の無い録画になることが伝わらない）
+    none = speech_format.record_settings_summary({"tracks": "0"})
+    check("録画するトラックが無いことを言う",
+          "録画するトラックがありません" in none
+          and "音声トラック 0" not in none, none)
 
 
 class _FakeClient:
@@ -165,6 +171,13 @@ def test_commands() -> None:
     check("簡易出力は品質も読む",
           simple["section"] == "SimpleOutput" and simple["quality"] == "Stream",
           str(simple))
+    # ★出力モードが読めなかったら、トラックも「読めない」にする。
+    #   簡易出力とみなして進むと、詳細出力なのに効かない側へ書いてしまう
+    c.profile[("Output", "Mode")] = ""
+    c.profile[("SimpleOutput", "RecTracks")] = "1"
+    lost = commands.fetch_record_tracks(c)
+    check("出力モードが読めなければトラックも読めない扱い",
+          lost["tracks"] is None, str(lost))
 
 
 TESTS = [
