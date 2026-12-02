@@ -1,7 +1,7 @@
-﻿OBS Navi 0.21.2 source code
+﻿OBS Navi 0.22.0 source code
 
 This folder contains the source code used to build the included program file (OBSNavi.exe).
-It was taken from git commit 284c979.
+It was taken from git commit 5e0db0a.
 You do not need this folder just to use OBS Navi.
 
 

@@ -120,6 +120,7 @@ check("メニューとキー一覧の文言が食い違わない", not problems,
 snap = Snapshot(connected=True)
 snap.scenes = ["Live", "Break"]
 snap.current_scene = "Live"
+snap.profile = "Music"
 snap.audio_inputs = [AudioInput(name="Mic", muted=False, volume_db=-6.0),
                      AudioInput(name="Music", muted=True, volume_db=0.0)]
 frame.apply_snapshot(snap)
@@ -150,7 +151,14 @@ frame.snapshot.streaming = False
 frame._stream_start_waiting = True
 frame.start_stream()
 frame._stream_start_waiting = False
+
+# プロファイルの切り替えが時間切れになったとき（つなぎ直しは差し替え）
+_saved_do_connect = frame.do_connect
+frame.do_connect = lambda *a, **k: None
+frame._recover_from_timeout("Music")
 frame.conn.req = None
+frame._recover_from_timeout("Music")
+frame.do_connect = _saved_do_connect
 
 # --- 設定の画面（OBS には繋がず、読み込みを差し替える） ---
 commands.fetch_merged_settings = lambda c, n, k: {}
@@ -291,6 +299,14 @@ calls = [
     lambda: sf.bgm_wrong_kind_speech("BGM"),
     lambda: sf.stream_not_started_speech(True),
     lambda: sf.stream_not_started_speech(False),
+    lambda: sf.profile_row("Music", True),
+    lambda: sf.profile_busy_speech(["stream"]),
+    lambda: sf.profile_busy_speech(["stream", "record", "replay", "virtualcam"]),
+    lambda: sf.profile_restart_speech("Music", ["channels", "sample_rate"]),
+    lambda: sf.profile_restart_speech("Music", []),
+    lambda: sf.profile_changed_speech("Music", True),
+    lambda: sf.profile_changed_speech("Music", False),
+    lambda: sf.profile_not_changed_speech("Music"),
     lambda: sf.fmt_seconds(-1), lambda: sf.path_speech(""),
     lambda: sf.record_stopped_speech(""),
     lambda: sf.record_stopped_speech("C:/v/a.mkv"),

@@ -57,7 +57,81 @@ def fetch_snapshot(client) -> Snapshot:
         getattr(scene_list, "current_program_scene_name", "") or "")
 
     snap.audio_inputs = fetch_audio_inputs(client)
+    snap.profile = fetch_profiles(client)[1]
     return snap
+
+
+def fetch_profiles(client) -> tuple[list[str], str]:
+    """プロファイルの一覧と、今のプロファイル。読めなければ ([], "")。"""
+    try:
+        resp = client.get_profile_list()
+    except Exception:  # noqa: BLE001
+        return [], ""
+    names = [str(n) for n in (getattr(resp, "profiles", None) or []) if n]
+    return names, str(getattr(resp, "current_profile_name", "") or "")
+
+
+def fetch_active_outputs(client) -> list[str]:
+    """動いている出力（配信・録画・リプレイバッファ・仮想カメラ）。
+
+    返すのは core/profiles.py の OUTPUT_* の並び。★配信と録画が読めない
+    ときは例外をそのまま上げる（分からないまま切り替えてはいけない）。
+
+    リプレイバッファと仮想カメラは、出力の一覧（GetOutputList）の種類で
+    見る。★状態の要求（GetReplayBufferStatus）は、リプレイバッファが無効な
+    設定だとエラーを返し、通信の部品がそのたびに例外の記録を書き出す
+    （動作ログに残る）。無効なら一覧に出てこないので、動いていないと分かる。
+    """
+    from . import profiles  # 循環参照を避けるため関数内 import
+
+    active: list[str] = []
+    if getattr(client.get_stream_status(), "output_active", False):
+        active.append(profiles.OUTPUT_STREAM)
+    if getattr(client.get_record_status(), "output_active", False):
+        active.append(profiles.OUTPUT_RECORD)
+    kinds = {"replay_buffer": profiles.OUTPUT_REPLAY,
+             "virtualcam_output": profiles.OUTPUT_VIRTUALCAM}
+    try:
+        outputs = getattr(client.get_output_list(), "outputs", None) or []
+    except Exception:  # noqa: BLE001
+        outputs = None
+    if outputs is not None:
+        found = {kinds[o.get("outputKind")] for o in outputs
+                 if isinstance(o, dict) and o.get("outputKind") in kinds
+                 and o.get("outputActive")}
+        active += [k for k in (profiles.OUTPUT_REPLAY, profiles.OUTPUT_VIRTUALCAM)
+                   if k in found]
+        return active
+    # 一覧が読めない古い OBS など。状態の要求で見る（使えない設定はエラー）
+    for key, call in ((profiles.OUTPUT_REPLAY, "get_replay_buffer_status"),
+                      (profiles.OUTPUT_VIRTUALCAM, "get_virtual_cam_status")):
+        try:
+            if getattr(getattr(client, call)(), "output_active", False):
+                active.append(key)
+        except Exception:  # noqa: BLE001
+            pass
+    return active
+
+
+def fetch_profile_audio(client) -> dict:
+    """今のプロファイルの音声の設定（profiles.restart_requirements に渡す形）。"""
+    from . import profiles  # 循環参照を避けるため関数内 import
+
+    out = {}
+    for key in profiles.AUDIO_KEYS:
+        value = fetch_profile_parameter(client, "Audio", key)
+        if value:
+            out[key] = value
+    return out
+
+
+def switch_profile(client, name: str) -> None:
+    """プロファイルを切り替える。
+
+    ★呼ぶ前に、出力が動いていないことと、再起動が要らないことを
+    確かめること（core/profiles.py の説明を参照）。
+    """
+    client.set_current_profile(name)
 
 
 def fetch_audio_inputs(client) -> list[AudioInput]:

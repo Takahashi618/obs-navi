@@ -102,6 +102,10 @@ def state_summary(snap: Snapshot) -> str:
         parts.append(tr("録画停止中", "Not recording"))
     if snap.current_scene:
         parts.append(tr(f"現在のシーン {snap.current_scene}", f"Current scene {snap.current_scene}"))
+    if snap.profile:
+        # ★配信先はプロファイルで決まる。OBS の窓の名前にしか出ないので、
+        #   ここで聞けるようにする（YouTube とツイッチの取り違えを防ぐ）
+        parts.append(tr(f"プロファイル {snap.profile}", f"Profile {snap.profile}"))
     return tr("、", ", ").join(parts)
 
 
@@ -783,6 +787,82 @@ def stream_not_started_speech(youtube: bool) -> str:
               "いないか確かめてください",
               "Streaming has not started yet. Check whether OBS is showing "
               "a message or an error")
+
+
+# ------------------------------------------------------------
+# プロファイルの切り替え
+# ------------------------------------------------------------
+def profile_row(name: str, current: bool) -> str:
+    """プロファイルの一覧の1行。"""
+    if current:
+        return tr(f"{name}（今のプロファイル）", f"{name} (current)")
+    return name
+
+
+def _output_names(keys) -> list[str]:
+    from . import profiles  # 循環参照を避けるため関数内 import
+    names = {
+        profiles.OUTPUT_STREAM: tr("配信", "streaming"),
+        profiles.OUTPUT_RECORD: tr("録画", "recording"),
+        profiles.OUTPUT_REPLAY: tr("リプレイバッファ", "the replay buffer"),
+        profiles.OUTPUT_VIRTUALCAM: tr("仮想カメラ", "the virtual camera"),
+    }
+    return [names[k] for k in keys if k in names]
+
+
+def profile_busy_speech(active) -> str:
+    """出力が動いていて、プロファイルを切り替えられないときの読み上げ文。"""
+    names = _output_names(active)
+    if len(names) <= 1:
+        joined = "".join(names)
+    else:
+        joined = tr("、".join(names[:-1]) + "と" + names[-1],
+                    ", ".join(names[:-1]) + " and " + names[-1])
+    verb, them = ("is", "it") if len(names) <= 1 else ("are", "them")
+    return tr(f"{joined}が動いているため、プロファイルを切り替えられません。"
+              "止めてから、もう一度選んでください",
+              f"Cannot switch profiles because {joined} {verb} on. "
+              f"Stop {them}, then choose again")
+
+
+def profile_restart_speech(name: str, reasons) -> str:
+    """切り替えると OBS が再起動を求めるため、断るときの読み上げ文。"""
+    from . import profiles  # 循環参照を避けるため関数内 import
+    labels = []
+    if profiles.NEEDS_SAMPLE_RATE in reasons:
+        labels.append(tr("サンプルレート", "sample rate"))
+    if profiles.NEEDS_CHANNELS in reasons:
+        labels.append(tr("チャンネル", "channels"))
+    # ★理由が分からないときの言葉は「設定」だけにする（「音声の音声の
+    #   設定」と重なっていた。レビューで判明）
+    what = tr("と", " and ").join(labels) or tr("設定", "settings")
+    verb = "differs" if labels == [tr("サンプルレート", "sample rate")] else "differ"
+    return tr(f"プロファイル {name} は音声の{what}が今と違うため、切り替えると "
+              "OBS が再起動を求めます。OBSナビからは切り替えません。OBS の"
+              "「プロファイル」メニューから切り替えてください",
+              f"The audio {what} of the profile {name} {verb} from the current "
+              "profile, so OBS would ask to restart after switching. OBS Navi "
+              "does not switch to it. Switch from the Profile menu in OBS")
+
+
+def profile_changed_speech(name: str, youtube: bool) -> str:
+    """プロファイルが切り替わったときの読み上げ文（OBS 本体で替えたときも）。"""
+    base = tr(f"プロファイル {name} に切り替わりました",
+              f"Switched to the profile {name}")
+    if not youtube:
+        return base
+    return base + tr("。YouTube のアカウント連携です。配信の前に、OBS の"
+                     "「配信の管理」で配信枠を作ってください",
+                     ". It uses a connected YouTube account. Before streaming, "
+                     "set up a broadcast with Manage Broadcast in OBS")
+
+
+def profile_not_changed_speech(name: str) -> str:
+    """切り替えを頼んだのに、切り替わったと確かめられないときの読み上げ文。"""
+    return tr(f"プロファイル {name} に切り替わったことを確かめられません"
+              "でした。OBS の画面に確認が出ていないか確かめてください",
+              f"Could not confirm the switch to the profile {name}. Check "
+              "whether OBS is showing a message")
 
 
 def bgm_wrong_kind_speech(name: str) -> str:

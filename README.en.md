@@ -21,7 +21,8 @@ The author decides what to build, how it should work, and whether it is easy to 
 ## What it can do
 
 - Start and stop streaming and recording, pause recording, add chapters (markers), save replays, and use the virtual camera
-- Read the status (whether you are streaming or recording, and the current scene)
+- Read the status (whether you are streaming or recording, the current scene, and the current profile)
+- Switch OBS profiles (sets of streaming destination, output, and audio settings)
 - Switch, create, configure, and delete scenes
 - Show and hide sources; create, configure, and delete them; change their stacking order
 - Game switch (point both the game video and the game audio to another game at once), video switch, and BGM playback

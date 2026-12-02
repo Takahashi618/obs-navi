@@ -28,6 +28,7 @@ import test_levels  # noqa: E402
 import test_ordering  # noqa: E402
 import test_camera  # noqa: E402
 import test_filters  # noqa: E402
+import test_profiles  # noqa: E402
 import test_props  # noqa: E402
 import test_recording  # noqa: E402
 import test_scenes  # noqa: E402
@@ -58,6 +59,7 @@ MODULES = [
     ("scenes", test_scenes),
     ("keymap", test_keymap),
     ("tracks", test_tracks),
+    ("profiles", test_profiles),
     ("i18n", test_i18n),
 ]
 

@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import Callable
 
 import obsws_python as obs
-from obsws_python.error import OBSSDKError
+from obsws_python.error import OBSSDKError, OBSSDKTimeoutError
 from obsws_python.subs import Subs
 
 from .config import Config, obs_in_safe_mode
@@ -37,6 +37,17 @@ def is_local_host(host: str) -> bool:
     """接続先がこの PC か（OBS の記録とプロセスを手元で調べてよいか）。"""
     h = str(host or "").strip().lower().strip("[]")
     return h in ("", "localhost", "::1") or h.startswith("127.")
+
+
+def is_timeout_error(exc: BaseException) -> bool:
+    """OBS の返事が時間内に来なかったか。
+
+    ★obsws-python の ReqClient は返事を要求の番号で見分けず、送ったあと
+    次に届いたものを受け取る。時間切れのあとに遅れて届いた返事は、次の
+    要求が受け取ってしまい、以後の返事が1つずつずれる。時間切れになったら
+    接続し直すこと。
+    """
+    return isinstance(exc, OBSSDKTimeoutError)
 
 
 def _unreachable(default: str, host: str = "localhost") -> str:

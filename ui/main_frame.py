@@ -23,12 +23,13 @@ import wx
 
 import speech
 from core import (
-    camera, commands, filters, hotkeys, keymap, ordering, props, recording,
-    scenes, setup, sources, speech_format, tracks, video, volume)
+    camera, commands, filters, hotkeys, keymap, ordering, profiles, props,
+    recording, scenes, setup, sources, speech_format, tracks, video, volume)
 from core import i18n
 from core.config import Config
 from core.i18n import tr
-from core.connection import ObsConnection, ObsConnectError
+from core.connection import (
+    ObsConnection, ObsConnectError, is_local_host, is_timeout_error)
 from core.levels import LevelMonitor, peak_db_from_levels
 from core.settings_op import SettingsOp
 from core.state import Snapshot
@@ -70,6 +71,10 @@ STREAM_START_SETTLE_MS = 5000
 #   取りに行くので、正常でも数秒かかる。5 秒で言うと、始まる途中で
 #   「まだ始まりません」と言ってしまう
 STREAM_START_MULTITRACK_MS = 15000
+
+# プロファイルの切り替えを頼んでから、切り替わりの知らせを待つ時間。
+# 実測（OBS 33.0.3、2026-12-02）では、頼んでから1秒以内に切り替わった
+PROFILE_SETTLE_MS = 3000
 
 STARTING = "OBS_WEBSOCKET_OUTPUT_STARTING"
 STARTED = "OBS_WEBSOCKET_OUTPUT_STARTED"
@@ -231,6 +236,12 @@ class MainFrame(wx.Frame):
         # 番号は、古い待ちの保険が新しい待ちを解かないようにするため
         self._stream_start_waiting = False
         self._stream_start_seq = 0
+        # OBSナビから切り替えを頼んだプロファイル（_settle_profile_switch）。
+        # 切り替わりの知らせを読んだら空にする
+        self._profile_pending = ""
+        self._profile_seq = 0
+        # 画面を開いている間に届いたプロファイルの知らせ（閉じてから読む）
+        self._profile_changed_deferred = ""
         # グローバルキーで配信を開始・停止するときの二度押し確認
         self._repeat_confirm = hotkeys.RepeatConfirm()
         # 今の録画で打ったチャプターの数（録画開始ごとに0へ戻す）
@@ -592,6 +603,8 @@ class MainFrame(wx.Frame):
         self._menu_item(m, tr("統計読み上げ", "Read statistics"), self.on_stats_btn,
                         global_id="stats")
         m.AppendSeparator()
+        self._menu_item(m, tr("プロファイルの切り替え", "Switch profile"),
+                        self.on_profile_switch)
         self._menu_item(m, tr("OBSに再接続", "Reconnect to OBS"), self.on_reconnect_btn)
         m.AppendSeparator()
         # ★「表示の言語」は日本語と英語を併記する。読めない言語に
@@ -669,6 +682,7 @@ class MainFrame(wx.Frame):
         # ★つなぎ直す前に頼んだ配信の開始は、もう様子が分からない。待ちの
         #   保険が、つないだあとで古い依頼の警告を読まないようにする
         self._stream_start_waiting = False
+        self._profile_pending = ""
         callbacks = [
             self.on_stream_state_changed,
             self.on_record_state_changed,
@@ -691,6 +705,7 @@ class MainFrame(wx.Frame):
             self.on_scene_item_removed,
             self.on_scene_item_list_reindexed,
             self.on_virtualcam_state_changed,
+            self.on_current_profile_changed,
             self.on_replay_buffer_saved,
             self.on_input_settings_changed,
             self.on_input_audio_monitor_type_changed,
@@ -748,6 +763,12 @@ class MainFrame(wx.Frame):
         elif self._obs_version:
             # 版だけ読めなかった。同じ接続なので覚えている版を使う
             snap.obs_version = self._obs_version
+        if not snap.profile and self.snapshot.profile:
+            # ★プロファイルの一覧だけ読めなかった。同じ接続なので覚えている
+            #   名前を使う（版と同じ扱い。F5 から名前が消えると、YouTube か
+            #   ツイッチか分からなくなる）。切断で Snapshot() に戻るので、
+            #   別の接続へは持ち越さない
+            snap.profile = self.snapshot.profile
         self.snapshot = snap
         self._muted = {i.name: i.muted for i in snap.audio_inputs}
         self._input_names = [i.name for i in snap.audio_inputs]
@@ -812,6 +833,8 @@ class MainFrame(wx.Frame):
         self.snapshot = Snapshot()
         self._obs_version = ""
         self._stream_start_waiting = False
+        self._profile_pending = ""
+        self._profile_changed_deferred = ""
         self._set_status(message)
         speech.error(message)
 
@@ -858,6 +881,7 @@ class MainFrame(wx.Frame):
             if self._modal_depth <= 0:
                 self._modal_depth = 0
                 self._flush_warnings()
+                self._flush_profile_change()
             if restore_focus:
                 self._restore_focus(before)
 
@@ -3982,6 +4006,192 @@ class MainFrame(wx.Frame):
     def on_reconnect_btn(self, _evt: wx.CommandEvent) -> None:
         self.do_connect(True, force=True)
 
+    def on_profile_switch(self, _evt=None) -> None:
+        """OBS のプロファイル（配信先・出力・音声の設定）を切り替える。
+
+        ★断る場面が2つある（core/profiles.py の説明を参照）。出力が動いて
+        いる間と、切り替えると OBS が再起動を求めるとき。どちらも、OBS に
+        頼んでから気づいたのでは遅い（配信中に切り替わる、通信がずれる）。
+        """
+        if not self._require_connection():
+            return
+        if not self._ready_for_dialog():
+            return
+        if self._profile_busy():
+            return
+        names, current = commands.fetch_profiles(self.conn.req)
+        if not names:
+            speech.error(tr("プロファイルの一覧を読めませんでした",
+                            "Could not read the list of profiles"))
+            return
+        rows = [speech_format.profile_row(n, n == current) for n in names]
+        with self.modal():
+            dlg = wx.SingleChoiceDialog(
+                self, tr("切り替えるプロファイル", "Profile to switch to"),
+                tr("プロファイルの切り替え", "Switch profile"), rows)
+            if current in names:
+                dlg.SetSelection(names.index(current))
+            try:
+                if dlg.ShowModal() != wx.ID_OK:
+                    return
+                idx = dlg.GetSelection()
+            finally:
+                dlg.Destroy()
+        if not 0 <= idx < len(names):
+            return
+        chosen = names[idx]
+        if chosen == current:
+            speech.speak(tr(f"今のプロファイルは {chosen} です。変更はありません",
+                            f"The current profile is {chosen}. No changes"),
+                         interrupt=True)
+            return
+        self.switch_profile(chosen)
+
+    def _profile_busy(self) -> bool:
+        """出力が動いていて切り替えられないなら、そう言って True。"""
+        if self._stream_start_waiting:
+            # ★配信の開始を頼んで知らせを待っている間は、出力はまだ動いて
+            #   いないが、もうすぐ動くかもしれない（配信が始まる寸前に
+            #   プロファイルが替わる）。待ちの保険も、替わったあとの連携を
+            #   見て違う理由を言ってしまう（レビューで判明）
+            speech.speak(tr("配信の開始を OBS に頼んでいるところです。"
+                            "少し待ってください",
+                            "Already asked OBS to start streaming. Please wait"),
+                         interrupt=True)
+            return True
+        try:
+            active = commands.fetch_active_outputs(self.conn.req)
+        except Exception as exc:  # noqa: BLE001
+            speech.error(tr(f"配信と録画の状態を読めませんでした（{exc}）",
+                            f"Could not read the streaming and recording state ({exc})"))
+            return True
+        if active:
+            speech.warn(speech_format.profile_busy_speech(active))
+            return True
+        return False
+
+    def switch_profile(self, name: str) -> bool:
+        """name のプロファイルへ切り替えを頼む。頼んだら True。
+
+        切り替わったことは OBS の知らせ（_apply_profile_changed）で読む。
+        """
+        if not self._require_connection():
+            return False
+        # ★選んでいる間に配信や録画が始まったかもしれない。頼む直前に見直す
+        if self._profile_busy():
+            return False
+        reasons = self._profile_restart_reasons(name)
+        if reasons:
+            speech.warn(speech_format.profile_restart_speech(name, reasons))
+            return False
+        self._profile_seq += 1
+        self._profile_pending = name
+        try:
+            commands.switch_profile(self.conn.req, name)
+        except Exception as exc:  # noqa: BLE001
+            self._profile_pending = ""
+            if is_timeout_error(exc):
+                self._recover_from_timeout(name)
+                return False
+            speech.error(tr(f"プロファイルを切り替えられませんでした（{exc}）",
+                            f"Could not switch the profile ({exc})"))
+            return False
+        wx.CallLater(PROFILE_SETTLE_MS, self._settle_profile_switch,
+                     name, self._profile_seq)
+        return True
+
+    def _recover_from_timeout(self, name: str) -> None:
+        """切り替えの返事が時間切れになった。接続し直して返事のずれを消す。
+
+        ★OBS が別の PC にあるなど、切り替え先の音声の設定を先に読めないと
+        起きる（OBS が再起動の確認を出して返事を止める）。そのまま使い
+        続けると、遅れて届いた返事を次の要求が受け取り、以後の返事が
+        1つずつずれる（core/connection.is_timeout_error の説明を参照）。
+        """
+        self.do_connect(False, force=True)
+        # ★つなぎ直しの読み上げのあとに、まとめて1回で言う（割り込みで、
+        #   「接続し直します」「接続しました…」を切ってこちらを残す）
+        if self.conn.connected:
+            speech.warn(tr(
+                f"プロファイル {name} への切り替えで、OBS から返事が来ません"
+                "でした。OBS の画面に再起動の確認が出ているかもしれません。"
+                "返事がずれないよう、OBS に接続し直しました",
+                f"OBS did not reply to the switch to the profile {name}. OBS "
+                "may be asking whether to restart. OBS Navi reconnected to OBS "
+                "so that replies do not get mixed up"))
+        else:
+            speech.warn(tr(
+                f"プロファイル {name} への切り替えで、OBS から返事が来ません"
+                "でした。OBS の画面に確認が出ていないか確かめてから、"
+                "「ツール」メニューの「OBSに再接続」を選んでください",
+                f"OBS did not reply to the switch to the profile {name}. Check "
+                "whether OBS is showing a message, then choose Reconnect to OBS "
+                "in the Tools menu"))
+
+    def _profile_restart_reasons(self, name: str) -> list[str]:
+        """切り替えると OBS が再起動を求める理由。分からなければ空。
+
+        ★相手のプロファイルの設定は OBS の設定ファイルから読むので、
+        OBS が同じ PC で動いているときだけ見られる。
+        """
+        try:
+            host = self.config.resolve_connection()[0]
+        except Exception:  # noqa: BLE001
+            return []
+        if not is_local_host(host):
+            return []
+        target = profiles.read_profile_audio(name)
+        if target is None:
+            return []
+        current = commands.fetch_profile_audio(self.conn.req)
+        return profiles.restart_requirements(current, target)
+
+    def _apply_profile_changed(self, name: str, interrupt: bool = True) -> None:
+        """プロファイルが切り替わった知らせ。読み上げて、状態を取り直す。"""
+        if not self or not name:
+            return
+        self._profile_pending = ""
+        self.snapshot.profile = name
+        if self._modal_depth > 0:
+            # ★OBSナビの設定や確認の画面を開いている間（OBS 本体で替えた
+            #   ときに起きる）は、読み上げも取り直しも、閉じてからにする。
+            #   その画面の読み上げを切らず、裏で一覧を作り直さないため
+            #   （レビューで判明。_flush_profile_change が続きを行う）
+            self._profile_changed_deferred = name
+            return
+        youtube = False
+        if self.conn.connected:
+            youtube = commands.uses_youtube_broadcast(
+                commands.fetch_stream_auth_type(self.conn.req))
+        speech.speak(speech_format.profile_changed_speech(name, youtube),
+                     interrupt=interrupt)
+        # 録画の設定・リプレイバッファの有無などはプロファイルごとに違う
+        self.refresh_from_obs()
+
+    def _flush_profile_change(self) -> None:
+        """画面を開いている間に届いたプロファイルの知らせを、閉じてから読む。
+
+        ★割り込まない。溜めた警告（_flush_warnings）も同じく後ろに並ぶので、
+        割り込むとそちらを切ってしまう。
+        """
+        name, self._profile_changed_deferred = self._profile_changed_deferred, ""
+        if name:
+            wx.CallAfter(self._apply_profile_changed, name, False)
+
+    def _settle_profile_switch(self, name: str, seq: int) -> None:
+        """切り替わりの知らせが届かなかったときの保険。"""
+        if not self or self._profile_pending != name or seq != self._profile_seq:
+            return
+        self._profile_pending = ""
+        if not self.conn.connected:
+            return
+        _names, current = commands.fetch_profiles(self.conn.req)
+        if current == name:
+            # 知らせだけ取り逃した。切り替わってはいる
+            self._apply_profile_changed(name)
+            return
+        self._emit_warning(speech_format.profile_not_changed_speech(name))
+
     def on_exit_menu(self, _evt: wx.CommandEvent) -> None:
         self.Close()
 
@@ -4535,6 +4745,11 @@ class MainFrame(wx.Frame):
         if not text:
             return
         wx.CallAfter(lambda: speech.speak(text, interrupt=True))
+
+    def on_current_profile_changed(self, data) -> None:
+        """プロファイルが切り替わった（OBS 本体で替えたときも来る）。"""
+        name = str(getattr(data, "profile_name", "") or "")
+        wx.CallAfter(self._apply_profile_changed, name)
 
     def on_exit_started(self, _data) -> None:
         wx.CallAfter(

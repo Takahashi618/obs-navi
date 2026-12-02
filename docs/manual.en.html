@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>OBS Navi 0.21.2 Manual</title>
+<title>OBS Navi 0.22.0 Manual</title>
 <style>
 :root { color-scheme: light dark; }
 body {
@@ -24,7 +24,7 @@ code { font-family: Consolas, monospace; }
 </style>
 </head>
 <body>
-<h1>OBS Navi <span class="version">0.21.2</span> Manual</h1>
+<h1>OBS Navi <span class="version">0.22.0</span> Manual</h1>
 
 <p>Author: Takahashi. This is the English edition of the manual.</p>
 <p>OBS Navi is a tool for operating OBS Studio with a screen reader (NVDA or PC-Talker). Each chapter has a heading, so you can move through this document by headings.</p>
@@ -60,7 +60,8 @@ code { font-family: Consolas, monospace; }
 <h3>What it can do</h3>
 <ul>
 <li>Start and stop streaming and recording, pause recording, add chapters (markers), save replays, and use the virtual camera</li>
-<li>Read the status (whether you are streaming or recording, and the current scene)</li>
+<li>Read the status (whether you are streaming or recording, the current scene, and the current profile)</li>
+<li>Switch OBS profiles (sets of streaming destination, output, and audio settings)</li>
 <li>Switch, create, configure, and delete scenes</li>
 <li>Show and hide sources; create, configure, and delete them; change their stacking order</li>
 <li>Game switch (point both the game video and the game audio to another game at once), video switch, and BGM playback</li>
@@ -137,7 +138,7 @@ code { font-family: Consolas, monospace; }
 <ol>
 <li>Start OBS Studio first.</li>
 <li>Start OBSNavi.exe in the OBS Navi folder.</li>
-<li>First it reads "OBS Navi version <span class="version">0.21.2</span> status". This is the version of OBS Navi you started.</li>
+<li>First it reads "OBS Navi version <span class="version">0.22.0</span> status". This is the version of OBS Navi you started.</li>
 <li>If it then reads something like "Connected to OBS. Not streaming, Not recording, Current scene …", you are ready.</li>
 </ol>
 <p>If a "Windows protected your PC" screen appears, press Tab to move to More info and press Enter, then press Tab to move to the Run anyway button and press Enter. This appears because the app has no digital signature; it does not mean anything is wrong with this package.</p>
@@ -151,7 +152,7 @@ code { font-family: Consolas, monospace; }
 <h2 id="screen">4. The window</h2>
 <p>The OBS Navi window has 6 fields. Tab moves through them from top to bottom (Shift+Tab moves backward). When OBS Navi starts, you are in the first field, the status.</p>
 <ol>
-<li><strong>Status</strong> (a read-only field). Its name is "OBS Navi version <span class="version">0.21.2</span> status". It holds the streaming and recording state and the current scene, or the reason if the connection failed.</li>
+<li><strong>Status</strong> (a read-only field). Its name is "OBS Navi version <span class="version">0.22.0</span> status". It holds the streaming and recording state, the current scene and the current profile, or the reason if the connection failed.</li>
 <li><strong>Stream and record</strong> (a list with 4 items): Start streaming, Stop streaming, Start recording, and Stop recording. Choose with Up and Down Arrow and press Enter to run. Each item includes its key (for example, "Start streaming Ctrl+S").</li>
 <li><strong>Scene list</strong>. Enter switches to the selected scene. Selecting alone does not switch.</li>
 <li><strong>Source list</strong>. The sources in the scene selected in the scene list. Each row reads the name and whether it is shown, such as "Game Capture shown". Enter toggles between shown and hidden. If you select another scene in the scene list, you can check its contents without changing what is on air.</li>
@@ -201,7 +202,7 @@ code { font-family: Consolas, monospace; }
 <li>Ctrl+R starts recording and Ctrl+Shift+R stops it. There is no confirmation.</li>
 <li>You can also use the Stream and record list in the window or the Stream and Record menu.</li>
 </ul>
-<p>Set your streaming service (Twitch, YouTube, and so on) and stream key in OBS itself beforehand.</p>
+<p>Set your streaming service (Twitch, YouTube, and so on) and stream key in OBS itself beforehand. If you keep an OBS profile for each destination, you can switch profiles from OBS Navi (6.10).</p>
 <p>When streaming or recording starts, OBS Navi reads "Started streaming" or "Started recording". This is read when OBS reports it, so it is read the same way when you operate OBS itself. If you press start while already streaming, it reads "Already streaming" and does nothing.</p>
 <p>If OBS has not reported that streaming started <span class="value-stream-wait">5</span> seconds after you choose to start it, OBS Navi reads "Streaming has not started yet" (chapter 15). If Multitrack Video (Enhanced Broadcasting on Twitch) is enabled in the OBS stream settings, starting takes longer, so OBS Navi waits up to <span class="value-stream-wait-multitrack">15</span> seconds. If you choose to start streaming again while it is waiting, it reads "Already asked OBS to start streaming" and does not ask again. If a settings window or another dialog is open, it reads the warning after you close it.</p>
 <p><strong>When your YouTube account is connected to OBS.</strong> OBS requires a broadcast before you stream. You set up the broadcast with Manage Broadcast in OBS. OBS Navi cannot set it up. If you start streaming without a broadcast, OBS does not start streaming and shows a message titled No Broadcast Configured. OBS Navi then reads "Streaming has not started yet" and tells you why and what to do next. Two more things differ from Twitch:</p>
@@ -252,7 +253,7 @@ code { font-family: Consolas, monospace; }
 <p>All of these can be changed in the settings file (<a href="#config">chapter 14</a>).</p>
 
 <h3>6.8 Reading status and statistics</h3>
-<p>F5 (the key that works anywhere is Ctrl+Alt+F5) reads whether you are streaming or recording and the current scene. While streaming or recording, it also reads the elapsed time.</p>
+<p>F5 (the key that works anywhere is Ctrl+Alt+F5) reads whether you are streaming or recording, the current scene, and the current profile (6.10). While streaming or recording, it also reads the elapsed time.</p>
 <p>Ctrl+Alt+F10 reads statistics: CPU usage, frame rate, whether frames are being dropped, and free space.</p>
 
 <h3 id="tracks">6.9 Recording audio tracks (recording sounds separately)</h3>
@@ -278,6 +279,22 @@ code { font-family: Consolas, monospace; }
 <li>If the OBS output mode is Simple and the recording quality is Same as stream, the recording has a single sound track like the stream, and this setting has no effect. OBS Navi tells you when you open it. In OBS, Settings, Output, set the output mode to Advanced, or set the recording quality to something other than Same as stream.</li>
 <li>The track used for streaming stays as set in OBS (track 1 by default). If track 1 has everything, the stream sounds the same as before.</li>
 </ul>
+
+<h3 id="profile">6.10 Switching profiles</h3>
+<p>An OBS profile holds the streaming destination (Twitch, YouTube, and so on), the output settings (encoder and recording format), and the audio settings. If you keep a profile for each destination, you can switch between them from OBS Navi.</p>
+<ol>
+<li>Choose Switch profile in the Tools menu.</li>
+<li>A list of profiles appears. The profile in use is marked "(current)". Select one with the arrow keys and press Enter.</li>
+<li>When the profile has changed, OBS Navi reads, for example, "Switched to the profile YouTube". If the profile uses a connected YouTube account, it also reminds you to set up a broadcast with Manage Broadcast in OBS before streaming (6.1).</li>
+</ol>
+<p>It reads the same when you switch profiles in OBS itself. F5 (Read status) also tells you the current profile.</p>
+<p>In the following cases, OBS Navi does not switch and tells you why.</p>
+<ul>
+<li>When streaming, recording, the replay buffer, or the virtual camera is on. OBS itself does not allow switching profiles then either. Stop it, then choose again.</li>
+<li>When the audio settings (sample rate or channels) of the profile you chose differ from the current ones. OBS asks to restart after switching, and communication with OBS Navi stops until you answer. In this case, switch from the Profile menu in OBS itself.</li>
+<li>While OBS Navi is waiting for streaming to start after you chose to start it (6.1).</li>
+</ul>
+<p>When OBS runs on another PC, OBS Navi cannot check the audio settings of the profile beforehand, so OBS may ask to restart and stop replying. In that case OBS Navi reconnects to OBS and tells you so. Answer the message in OBS.</p>
 
 <h2 id="scenes">7. Scenes</h2>
 <ul>
@@ -590,10 +607,11 @@ code { font-family: Consolas, monospace; }
 <li>Do not read muted sources (a check item that turns on or off each time you choose it)</li>
 </ul>
 <h3>Tools menu (Alt+T opens it directly)</h3>
-<p>4 items.</p>
+<p>5 items.</p>
 <ul>
 <li>Read status (F5)</li>
 <li>Read statistics (Ctrl+Alt+F10)</li>
+<li>Switch profile</li>
 <li>Reconnect to OBS</li>
 <li><span lang="ja">表示の言語</span> (Language)</li>
 </ul>

@@ -871,6 +871,256 @@ speech.error = _saved_error2
 frame._confirm = _saved_confirm
 for _n, _fn in _saved_stream.items():
     setattr(mf.commands, _n, _fn)
+
+# --- プロファイルの切り替え（0.22.0） ---
+# ★WebSocket からは配信中でも切り替わり、音声の設定が違うと OBS が返事を
+#   止めて通信がずれる。どちらも OBS に頼む前に断ることを見る
+_saved_prof = {n: getattr(mf.commands, n) for n in (
+    "fetch_active_outputs", "fetch_profiles", "switch_profile",
+    "fetch_profile_audio", "fetch_stream_auth_type")}
+_saved_read_audio = mf.profiles.read_profile_audio
+_pst = {"active": [], "current": "YouTube", "auth": "", "switched": [],
+        "dialogs": [], "rows": None, "busy_during_dialog": None}
+_paudio = {"YouTube": {"SampleRate": "48000", "ChannelSetup": "Stereo"},
+           "ツイッチ": {"SampleRate": "48000", "ChannelSetup": "Stereo"},
+           "ツイキャスゲーム": {"SampleRate": "44100", "ChannelSetup": "Stereo"}}
+_pnames = ["YouTube", "ツイッチ", "ツイキャスゲーム"]
+mf.commands.fetch_active_outputs = lambda _c: list(_pst["active"])
+mf.commands.fetch_profiles = lambda _c: (list(_pnames), _pst["current"])
+mf.commands.switch_profile = lambda _c, name: _pst["switched"].append(name)
+mf.commands.fetch_profile_audio = lambda _c: dict(_paudio["YouTube"])
+mf.commands.fetch_stream_auth_type = lambda _c: _pst["auth"]
+mf.profiles.read_profile_audio = lambda name, base=None: _paudio.get(name)
+
+
+class _ProfileChoice:
+    pick = 0
+
+    def __init__(self, _parent, _msg, _title, rows):
+        _pst["dialogs"].append(1)
+        _pst["rows"] = list(rows)
+
+    def SetSelection(self, i):
+        pass
+
+    def ShowModal(self):
+        if _pst["busy_during_dialog"] is not None:
+            _pst["active"] = list(_pst["busy_during_dialog"])
+        return wx.ID_OK
+
+    def GetSelection(self):
+        return _ProfileChoice.pick
+
+    def Destroy(self):
+        pass
+
+
+_saved_mf_choice = mf.wx.SingleChoiceDialog
+mf.wx.SingleChoiceDialog = _ProfileChoice
+_saved_ready = frame._ready_for_dialog
+frame._ready_for_dialog = lambda: True
+_saved_refresh = frame.refresh_from_obs
+_refreshed = []
+frame.refresh_from_obs = lambda *a, **k: _refreshed.append(1)
+_saved_resolve = frame.config.resolve_connection
+frame.config.resolve_connection = lambda: ("localhost", 4455, "x")
+frame.conn.req = object()
+_errors3 = []
+_saved_error3 = speech.error
+speech.error = lambda text, *a, **k: _errors3.append(text)
+
+# 配信中は、一覧を出さずに断る
+said2.clear()
+_pst["active"] = ["stream", "record"]
+frame.on_profile_switch()
+check("配信中・録画中はプロファイルを切り替えない",
+      _pst["switched"] == [] and _pst["dialogs"] == []
+      and len(said2) == 1 and said2[0].startswith("[警告] 配信と録画が動いている"),
+      str(said2))
+_pst["active"] = []
+
+# 今のプロファイルを選んだら何もしない
+said2.clear()
+_ProfileChoice.pick = 0
+frame.on_profile_switch()
+check("一覧の行に今のプロファイルの印",
+      _pst["rows"] == ["YouTube（今のプロファイル）", "ツイッチ", "ツイキャスゲーム"],
+      str(_pst["rows"]))
+check("今のプロファイルを選んだら頼まない",
+      _pst["switched"] == [] and len(said2) == 1 and "変更はありません" in said2[0],
+      str(said2))
+
+# ツイッチを選ぶ
+said2.clear()
+_ProfileChoice.pick = 1
+frame.on_profile_switch()
+check("選んだプロファイルへの切り替えを頼む",
+      _pst["switched"] == ["ツイッチ"] and frame._profile_pending == "ツイッチ",
+      str(_pst["switched"]))
+check("頼んだ時点では何も言わない（知らせで読む）", said2 == [], str(said2))
+_seq = frame._profile_seq
+_pst["current"] = "ツイッチ"
+frame._apply_profile_changed("ツイッチ")
+check("切り替わりの知らせで読む",
+      said2 == ["プロファイル ツイッチ に切り替わりました"], str(said2))
+check("知らせで状態を取り直す",
+      frame.snapshot.profile == "ツイッチ" and _refreshed and not frame._profile_pending)
+said2.clear()
+frame._settle_profile_switch("ツイッチ", _seq)
+check("知らせが来ていれば保険は黙る", said2 == [], str(said2))
+
+# 知らせを取り逃したが、切り替わってはいた
+said2.clear()
+_pst["switched"].clear()
+_pst["current"] = "YouTube"
+_ProfileChoice.pick = 1
+frame.on_profile_switch()
+_pst["current"] = "ツイッチ"
+frame._settle_profile_switch("ツイッチ", frame._profile_seq)
+check("知らせを取り逃しても、切り替わっていれば読む",
+      said2 == ["プロファイル ツイッチ に切り替わりました"], str(said2))
+
+# 切り替わらなかった
+said2.clear()
+_pst["current"] = "YouTube"
+frame.on_profile_switch()
+frame._settle_profile_switch("ツイッチ", frame._profile_seq)
+check("切り替わらなければ OBS の画面を見るよう言う",
+      len(said2) == 1 and said2[0].startswith("[警告] プロファイル ツイッチ に切り替わった"),
+      str(said2))
+
+# 音声の設定が違う（OBS が再起動を求める）プロファイルは頼まない
+said2.clear()
+_pst["switched"].clear()
+_ProfileChoice.pick = 2
+frame.on_profile_switch()
+check("音声の設定が違うプロファイルへは頼まない",
+      _pst["switched"] == [] and len(said2) == 1
+      and "サンプルレート" in said2[0] and "「プロファイル」メニュー" in said2[0],
+      str(said2))
+
+# OBS が別の PC なら相手の設定は読めない。比べずに頼む
+said2.clear()
+frame.config.resolve_connection = lambda: ("192.168.1.20", 4455, "x")
+frame.on_profile_switch()
+check("別の PC の OBS なら比べずに頼む", _pst["switched"] == ["ツイキャスゲーム"],
+      str(_pst["switched"]))
+frame.config.resolve_connection = lambda: ("localhost", 4455, "x")
+_pst["switched"].clear()
+frame._profile_pending = ""
+
+# 選んでいる間に録画が始まった
+said2.clear()
+_ProfileChoice.pick = 1
+_pst["busy_during_dialog"] = ["record"]
+frame.on_profile_switch()
+check("選んでいる間に録画が始まったら頼まない",
+      _pst["switched"] == [] and len(said2) == 1 and "録画が動いている" in said2[0],
+      str(said2))
+_pst["busy_during_dialog"] = None
+_pst["active"] = []
+
+# YouTube の連携のプロファイルなら配信枠のことも言う（OBS 本体で替えたときも）
+said2.clear()
+_pst["auth"] = "YouTube - RTMPS"
+frame._apply_profile_changed("YouTube")
+check("YouTube の連携なら配信枠のことも言う",
+      len(said2) == 1 and "配信の管理" in said2[0], str(said2))
+_pst["auth"] = ""
+
+# 切断したら待ちを解く
+frame.on_profile_switch()
+frame._handle_disconnect("切れました")
+check("切断したらプロファイルの待ちを解く", not frame._profile_pending)
+frame.conn.req = object()
+
+# --- 0.22.0 のレビューで見つかった場面 ---
+from obsws_python.error import OBSSDKTimeoutError  # noqa: E402
+
+# 切り替えの返事が時間切れ（OBS が再起動の確認で返事を止めた）→ つなぎ直す
+_reconnects = []
+_saved_do_connect = frame.do_connect
+
+
+def _fake_reconnect(announce=False, force=False):
+    _reconnects.append(force)
+    frame.conn.req = object() if _pst.get("reconnect_ok", True) else None
+
+
+def _timeout_switch(_c, name):
+    raise OBSSDKTimeoutError("Timeout while trying to send the request")
+
+
+frame.do_connect = _fake_reconnect
+mf.commands.switch_profile = _timeout_switch
+frame.config.resolve_connection = lambda: ("192.168.1.20", 4455, "x")
+said2.clear()
+_ProfileChoice.pick = 1
+frame.on_profile_switch()
+check("時間切れなら OBS に接続し直す（返事のずれを消す）", _reconnects == [True],
+      str(_reconnects))
+check("時間切れのことと、接続し直したことを言う",
+      len(said2) == 1 and "返事が来ません" in said2[0]
+      and "接続し直しました" in said2[0] and not frame._profile_pending,
+      str(said2))
+said2.clear()
+_pst["reconnect_ok"] = False
+frame.on_profile_switch()
+check("接続し直せなければ「OBSに再接続」を案内する",
+      len(said2) == 1 and "「OBSに再接続」" in said2[0], str(said2))
+_pst["reconnect_ok"] = True
+frame.conn.req = object()
+frame.do_connect = _saved_do_connect
+mf.commands.switch_profile = lambda _c, name: _pst["switched"].append(name)
+frame.config.resolve_connection = lambda: ("localhost", 4455, "x")
+_pst["switched"].clear()
+frame._profile_pending = ""
+
+# 配信の開始を頼んで知らせを待っている間は、切り替えない
+said2.clear()
+_pst["dialogs"].clear()
+frame._stream_start_waiting = True
+frame.on_profile_switch()
+check("配信の開始を待っている間はプロファイルを切り替えない",
+      _pst["switched"] == [] and _pst["dialogs"] == []
+      and len(said2) == 1 and "頼んでいるところ" in said2[0], str(said2))
+frame._stream_start_waiting = False
+
+# OBSナビの画面を開いている間に OBS 本体で替えた → 閉じてから読む
+said2.clear()
+_refreshed.clear()
+frame._modal_depth = 1
+frame._apply_profile_changed("ツイッチ")
+check("画面を開いている間は読まず、取り直しもしない",
+      said2 == [] and not _refreshed and frame._profile_changed_deferred == "ツイッチ",
+      f"{said2} {_refreshed}")
+frame._modal_depth = 0
+_saved_call_after = mf.wx.CallAfter
+mf.wx.CallAfter = lambda fn, *a, **k: fn(*a, **k)
+try:
+    frame._flush_profile_change()
+finally:
+    mf.wx.CallAfter = _saved_call_after
+check("閉じたら読んで取り直す",
+      said2 == ["プロファイル ツイッチ に切り替わりました"] and _refreshed
+      and not frame._profile_changed_deferred, f"{said2} {_refreshed}")
+
+# プロファイルの一覧だけ読めなかったときは、覚えている名前を使う
+frame.snapshot.profile = "YouTube"
+frame.apply_snapshot(Snapshot(connected=True))
+check("一覧が1回読めなくても F5 からプロファイルの名前が消えない",
+      frame.snapshot.profile == "YouTube", frame.snapshot.profile)
+frame.apply_snapshot(Snapshot(connected=True, profile="ツイッチ"))
+check("読めたら新しい名前にする", frame.snapshot.profile == "ツイッチ")
+
+speech.error = _saved_error3
+frame.config.resolve_connection = _saved_resolve
+frame.refresh_from_obs = _saved_refresh
+frame._ready_for_dialog = _saved_ready
+mf.wx.SingleChoiceDialog = _saved_mf_choice
+mf.profiles.read_profile_audio = _saved_read_audio
+for _n, _fn in _saved_prof.items():
+    setattr(mf.commands, _n, _fn)
 speech.speak = _saved_speak2
 speech.warn = _saved_warn
 

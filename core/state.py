@@ -62,6 +62,8 @@ class Snapshot:
     #   その間が丸ごと録れていない事故になる。状態要約に必ず出す。
     record_paused: bool = False
     current_scene: str = ""
+    # 今のプロファイル（配信先・出力・音声の設定のまとまり）の名前
+    profile: str = ""
     scenes: list[str] = field(default_factory=list)
     audio_inputs: list[AudioInput] = field(default_factory=list)
 
