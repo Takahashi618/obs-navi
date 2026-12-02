@@ -832,6 +832,48 @@ def test_unused_camera_devices() -> None:
     check("カメラが無ければ空", commands.fetch_unused_camera_devices(c, []) == [])
 
 
+def test_stream_auth_type() -> None:
+    """配信の開始が届かないときに、YouTube の連携かを見分ける。"""
+    c = FakeClient()
+    c.profile[("Auth", "Type")] = "YouTube - RTMPS"
+    got = commands.fetch_stream_auth_type(c)
+    check("連携の種類を読む", got == "YouTube - RTMPS", got)
+    check("YouTube の連携と分かる", commands.uses_youtube_broadcast(got))
+    for value in ("YouTube - RTMP", "YouTube - HLS", " YouTube - RTMPS "):
+        check(f"YouTube の連携: {value!r}",
+              commands.uses_youtube_broadcast(value))
+    for value in ("Twitch", "", None, "既定"):
+        check(f"YouTube の連携ではない: {value!r}",
+              not commands.uses_youtube_broadcast(value))
+
+    class Boom(FakeClient):
+        def get_profile_parameter(self, category, name):
+            raise RuntimeError("切断")
+
+    got = commands.fetch_stream_auth_type(Boom())
+    check("読めなければ空", got == "", got)
+    check("マルチトラックビデオが読めなければ使っていないとみなす",
+          not commands.uses_multitrack_video(Boom()))
+    for value, want in (("true", True), ("True", True), ("false", False),
+                        ("", False)):
+        c.profile[("Stream1", "EnableMultitrackVideo")] = value
+        check(f"マルチトラックビデオ: {value!r}",
+              commands.uses_multitrack_video(c) is want)
+    check("読めなければ YouTube とみなさない",
+          not commands.uses_youtube_broadcast(got))
+
+    yt = speech_format.stream_not_started_speech(True)
+    other = speech_format.stream_not_started_speech(False)
+    check("「まだ」と言う（遅れて始まることもある）",
+          yt.startswith("配信がまだ始まりません")
+          and other.startswith("配信がまだ始まりません"), yt + other)
+    check("YouTube なら理由と次の操作を言う",
+          "配信の管理" in yt and "配信枠" in yt
+          and "配信が設定されていません" in yt, yt)
+    check("ほかは OBS の画面を見るよう言う",
+          "確認やエラー" in other and "YouTube" not in other, other)
+
+
 def run() -> tuple[int, int]:
     for fn in (
         test_fetch_snapshot,
@@ -877,6 +919,7 @@ def run() -> tuple[int, int]:
         test_camera_toggle_uses_button,
         test_camera_state_reads_reality,
         test_unused_camera_devices,
+        test_stream_auth_type,
     ):
         try:
             fn()

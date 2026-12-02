@@ -57,6 +57,21 @@ RECORD_TICK_MS = 10000
 # ★切り替えにはイベントが飛ばない（実測）ので、読み直すしかない。
 CAMERA_SETTLE_MS = 2500
 
+# 配信の開始を頼んでから、OBS の知らせ（StreamStateChanged）を待つ時間。
+# ★OBS は開始の依頼に、配信が始まる前に成功を返す。YouTube のアカウント
+#   連携で配信枠が無いと、OBS は確認の画面を出して配信を始めず、知らせも
+#   来ない。黙ったままにしないよう、この時間が過ぎたら様子を言う。
+#   ふだんは依頼の直後に「開始中」の知らせが届くので、それで待ちを解く
+# ★マニュアルに書く秒数は tools/doc_parts.py がここから作る（手で書かない）
+STREAM_START_SETTLE_MS = 5000
+# マルチトラックビデオ（Twitch では Enhanced Broadcasting）のときに待つ時間
+# （依頼からの合計）。
+# ★この方式では、OBS は「開始中」の知らせの前に配信サービスから設定を
+#   取りに行くので、正常でも数秒かかる。5 秒で言うと、始まる途中で
+#   「まだ始まりません」と言ってしまう
+STREAM_START_MULTITRACK_MS = 15000
+
+STARTING = "OBS_WEBSOCKET_OUTPUT_STARTING"
 STARTED = "OBS_WEBSOCKET_OUTPUT_STARTED"
 STOPPED = "OBS_WEBSOCKET_OUTPUT_STOPPED"
 PAUSED = "OBS_WEBSOCKET_OUTPUT_PAUSED"
@@ -212,6 +227,10 @@ class MainFrame(wx.Frame):
         # リプレイ保存を押す前の「最後に保存したリプレイ」。保険が
         # 「本当に保存されたか」を確かめるのに使う
         self._replay_before = ""
+        # 配信の開始を頼んで、OBS の知らせを待っているか（_settle_stream_start）。
+        # 番号は、古い待ちの保険が新しい待ちを解かないようにするため
+        self._stream_start_waiting = False
+        self._stream_start_seq = 0
         # グローバルキーで配信を開始・停止するときの二度押し確認
         self._repeat_confirm = hotkeys.RepeatConfirm()
         # 今の録画で打ったチャプターの数（録画開始ごとに0へ戻す）
@@ -647,6 +666,9 @@ class MainFrame(wx.Frame):
             speech.speak(tr("OBSに接続しています", "Connecting to OBS"))
         # つなぎ直した先は別の版かもしれない（OBS を更新して起動し直したなど）
         self._obs_version = ""
+        # ★つなぎ直す前に頼んだ配信の開始は、もう様子が分からない。待ちの
+        #   保険が、つないだあとで古い依頼の警告を読まないようにする
+        self._stream_start_waiting = False
         callbacks = [
             self.on_stream_state_changed,
             self.on_record_state_changed,
@@ -789,6 +811,7 @@ class MainFrame(wx.Frame):
         self.conn.close()
         self.snapshot = Snapshot()
         self._obs_version = ""
+        self._stream_start_waiting = False
         self._set_status(message)
         speech.error(message)
 
@@ -1480,6 +1503,14 @@ class MainFrame(wx.Frame):
         if self.snapshot.streaming:
             speech.speak(tr("すでに配信中です", "Already streaming"))
             return
+        if self._stream_start_waiting:
+            # ★頼んだ開始の知らせを待っている間は、重ねて頼まない。YouTube の
+            #   連携で配信枠が無いと、OBS は頼まれるたびに確認の画面を出すので、
+            #   画面が重なって残る（レビューで判明）
+            speech.speak(tr("配信の開始を OBS に頼んでいるところです。"
+                            "少し待ってください",
+                            "Already asked OBS to start streaming. Please wait"))
+            return
         if from_global:
             if not self._confirm_by_repeat("stream_start", tr("配信を開始", "Start streaming")):
                 return
@@ -1489,6 +1520,41 @@ class MainFrame(wx.Frame):
             commands.start_stream(self.conn.req)
         except Exception as exc:  # noqa: BLE001
             speech.error(tr(f"配信開始に失敗しました（{exc}）", f"Could not start streaming ({exc})"))
+            return
+        self._expect_stream_start()
+
+    def _expect_stream_start(self) -> None:
+        """配信の開始を頼んだ。OBS の知らせが来なければ、あとで様子を言う。"""
+        self._stream_start_seq += 1
+        self._stream_start_waiting = True
+        wx.CallLater(STREAM_START_SETTLE_MS, self._settle_stream_start,
+                     self._stream_start_seq)
+
+    def _settle_stream_start(self, seq: int, extended: bool = False) -> None:
+        """配信の開始の知らせが届かなかったときの保険。
+
+        開始中か開始の知らせが来ていれば、_apply_output_state が待ちを
+        解いているので、ここは何もしない。extended は、マルチトラックビデオの
+        ために待ちを延ばしたあとの2回目か。
+        """
+        if not self or not self._stream_start_waiting:
+            return
+        if seq != self._stream_start_seq:
+            return
+        if self.snapshot.streaming or not self.conn.connected:
+            self._stream_start_waiting = False
+            return
+        if not extended and commands.uses_multitrack_video(self.conn.req):
+            wx.CallLater(STREAM_START_MULTITRACK_MS - STREAM_START_SETTLE_MS,
+                         self._settle_stream_start, seq, True)
+            return
+        self._stream_start_waiting = False
+        # ★理由が分かるのは YouTube の連携だけ。読めなければ一般の案内にする
+        auth = commands.fetch_stream_auth_type(self.conn.req)
+        # ★OBSナビの設定や確認の画面を開いている間は溜めて、閉じてから読む
+        #   （その画面の読み上げを切らない。レベル警告と同じ扱い）
+        self._emit_warning(speech_format.stream_not_started_speech(
+            commands.uses_youtube_broadcast(auth)))
 
     def stop_stream(self, from_global: bool = False) -> None:
         if not self._require_connection():
@@ -4313,7 +4379,7 @@ class MainFrame(wx.Frame):
             wx.CallAfter(self._emit_warning, msg)
 
     def _emit_warning(self, message: str) -> None:
-        """レベル警告を読む。モーダル中は溜めておく。
+        """警告を読む（レベル警告、配信が始まらないとき）。モーダル中は溜めておく。
 
         wx.CallAfter はモーダル表示中も処理されるため、そのまま読むと
         割り込み読み上げでダイアログの案内を切ってしまい、利用者が今
@@ -4483,6 +4549,12 @@ class MainFrame(wx.Frame):
     ) -> None:
         if kind == "stream":
             self.snapshot.streaming = active
+            # 開始中か開始が来れば、OBS は依頼を受けて動いている。
+            # ★停止中・停止では解かない。止めた直後に開始を頼むと、前の配信の
+            #   「停止」が遅れて届き、新しい依頼の待ちを消してしまう
+            #   （YouTube で配信枠が終わった直後に起きる。レビューで判明）
+            if state in (STARTING, STARTED):
+                self._stream_start_waiting = False
             if state == STARTED:
                 speech.speak(tr("配信を開始しました", "Started streaming"), interrupt=True)
             elif state == STOPPED:

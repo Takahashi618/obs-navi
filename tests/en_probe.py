@@ -144,6 +144,14 @@ frame.on_about(None)
 frame.announce_state()
 frame.announce_levels()
 
+# 配信の開始を頼んで待っている間に、もう一度開始を選んだとき
+frame.conn.req = object()
+frame.snapshot.streaming = False
+frame._stream_start_waiting = True
+frame.start_stream()
+frame._stream_start_waiting = False
+frame.conn.req = None
+
 # --- 設定の画面（OBS には繋がず、読み込みを差し替える） ---
 commands.fetch_merged_settings = lambda c, n, k: {}
 commands.fetch_property_items = lambda c, n, k: []
@@ -281,6 +289,8 @@ calls = [
     lambda: sf.monitor_result_speech(
         "Music", props.MONITOR_AND_OUTPUT, False, True),
     lambda: sf.bgm_wrong_kind_speech("BGM"),
+    lambda: sf.stream_not_started_speech(True),
+    lambda: sf.stream_not_started_speech(False),
     lambda: sf.fmt_seconds(-1), lambda: sf.path_speech(""),
     lambda: sf.record_stopped_speech(""),
     lambda: sf.record_stopped_speech("C:/v/a.mkv"),

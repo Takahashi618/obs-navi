@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>OBS Navi 0.21.1 Manual</title>
+<title>OBS Navi 0.21.2 Manual</title>
 <style>
 :root { color-scheme: light dark; }
 body {
@@ -24,7 +24,7 @@ code { font-family: Consolas, monospace; }
 </style>
 </head>
 <body>
-<h1>OBS Navi <span class="version">0.21.1</span> Manual</h1>
+<h1>OBS Navi <span class="version">0.21.2</span> Manual</h1>
 
 <p>Author: Takahashi. This is the English edition of the manual.</p>
 <p>OBS Navi is a tool for operating OBS Studio with a screen reader (NVDA or PC-Talker). Each chapter has a heading, so you can move through this document by headings.</p>
@@ -137,7 +137,7 @@ code { font-family: Consolas, monospace; }
 <ol>
 <li>Start OBS Studio first.</li>
 <li>Start OBSNavi.exe in the OBS Navi folder.</li>
-<li>First it reads "OBS Navi version <span class="version">0.21.1</span> status". This is the version of OBS Navi you started.</li>
+<li>First it reads "OBS Navi version <span class="version">0.21.2</span> status". This is the version of OBS Navi you started.</li>
 <li>If it then reads something like "Connected to OBS. Not streaming, Not recording, Current scene …", you are ready.</li>
 </ol>
 <p>If a "Windows protected your PC" screen appears, press Tab to move to More info and press Enter, then press Tab to move to the Run anyway button and press Enter. This appears because the app has no digital signature; it does not mean anything is wrong with this package.</p>
@@ -151,7 +151,7 @@ code { font-family: Consolas, monospace; }
 <h2 id="screen">4. The window</h2>
 <p>The OBS Navi window has 6 fields. Tab moves through them from top to bottom (Shift+Tab moves backward). When OBS Navi starts, you are in the first field, the status.</p>
 <ol>
-<li><strong>Status</strong> (a read-only field). Its name is "OBS Navi version <span class="version">0.21.1</span> status". It holds the streaming and recording state and the current scene, or the reason if the connection failed.</li>
+<li><strong>Status</strong> (a read-only field). Its name is "OBS Navi version <span class="version">0.21.2</span> status". It holds the streaming and recording state and the current scene, or the reason if the connection failed.</li>
 <li><strong>Stream and record</strong> (a list with 4 items): Start streaming, Stop streaming, Start recording, and Stop recording. Choose with Up and Down Arrow and press Enter to run. Each item includes its key (for example, "Start streaming Ctrl+S").</li>
 <li><strong>Scene list</strong>. Enter switches to the selected scene. Selecting alone does not switch.</li>
 <li><strong>Source list</strong>. The sources in the scene selected in the scene list. Each row reads the name and whether it is shown, such as "Game Capture shown". Enter toggles between shown and hidden. If you select another scene in the scene list, you can check its contents without changing what is on air.</li>
@@ -203,6 +203,13 @@ code { font-family: Consolas, monospace; }
 </ul>
 <p>Set your streaming service (Twitch, YouTube, and so on) and stream key in OBS itself beforehand.</p>
 <p>When streaming or recording starts, OBS Navi reads "Started streaming" or "Started recording". This is read when OBS reports it, so it is read the same way when you operate OBS itself. If you press start while already streaming, it reads "Already streaming" and does nothing.</p>
+<p>If OBS has not reported that streaming started <span class="value-stream-wait">5</span> seconds after you choose to start it, OBS Navi reads "Streaming has not started yet" (chapter 15). If Multitrack Video (Enhanced Broadcasting on Twitch) is enabled in the OBS stream settings, starting takes longer, so OBS Navi waits up to <span class="value-stream-wait-multitrack">15</span> seconds. If you choose to start streaming again while it is waiting, it reads "Already asked OBS to start streaming" and does not ask again. If a settings window or another dialog is open, it reads the warning after you close it.</p>
+<p><strong>When your YouTube account is connected to OBS.</strong> OBS requires a broadcast before you stream. You set up the broadcast with Manage Broadcast in OBS. OBS Navi cannot set it up. If you start streaming without a broadcast, OBS does not start streaming and shows a message titled No Broadcast Configured. OBS Navi then reads "Streaming has not started yet" and tells you why and what to do next. Two more things differ from Twitch:</p>
+<ul>
+<li>If you set a scheduled broadcast not to start automatically, it is not public on YouTube until you press Go Live in OBS, even after streaming starts.</li>
+<li>When you stop streaming with the button in OBS itself, OBS asks for confirmation ("You will not be able to reconnect"). When you stop it from OBS Navi, there is no such confirmation. Once stopped, that broadcast is over, and you need a new broadcast for the next stream (when the broadcast is set to stop automatically).</li>
+</ul>
+<p>If you disconnect the account and paste a stream key from YouTube Studio into OBS instead, streaming starts as soon as you start it, the same as with Twitch.</p>
 <p>Starting and stopping are separate keys so that you do not stop a stream when you meant to start one because you were wrong about the current state.</p>
 
 <h3>6.2 Stream and record keys for use in games</h3>
@@ -649,6 +656,8 @@ code { font-family: Consolas, monospace; }
 <dd>Check that OBS is running and that the WebSocket server is enabled (3.1). If you started OBS later, choose Reconnect to OBS in the Tools menu.</dd>
 <dt>It reads "Could not connect because OBS is running in Safe Mode"</dt>
 <dd>If OBS did not shut down properly last time, it asks whether to run in Safe Mode when it starts. If you choose Run in Safe Mode, the WebSocket server does not start (since OBS 33), so OBS Navi cannot connect. In the OBS Help menu (Alt+H), choose Restart in Normal Mode, then choose Yes. When OBS has restarted, choose Reconnect to OBS in the Tools menu. Next time it asks, choose Run in Normal Mode.</dd>
+<dt>It reads "Streaming has not started yet"</dt>
+<dd>This is read when OBS has not reported that streaming started <span class="value-stream-wait">5</span> seconds (<span class="value-stream-wait-multitrack">15</span> seconds with Multitrack Video) after you choose to start it. If your YouTube account is connected to OBS, the cause is that there is no broadcast (6.1). Press Alt+Tab to switch to OBS, and you will find a message titled No Broadcast Configured. Press Manage Broadcast, enter the title and other details on the Create New Broadcast tab, and press Create broadcast. Then start streaming again. If you press Create broadcast and start streaming, streaming starts right away. When the author checked, the list on the Select Existing Broadcast tab could not be selected with the keyboard. If your YouTube account is not connected, check whether OBS is showing a message or an error. If streaming starts later, OBS Navi reads "Started streaming".</dd>
 <dt>It reads "Could not get the WebSocket password"</dt>
 <dd>In OBS, WebSocket Server Settings, check Enable Authentication, make sure there is a server password, and close with OK. Then choose Reconnect to OBS.</dd>
 <dt>It reads "Authentication with OBS failed"</dt>

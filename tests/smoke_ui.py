@@ -720,6 +720,157 @@ frame.apply_monitor_change = _saved_apply_change
 for _n, _fn in _saved_mon.items():
     setattr(mf.commands, _n, _fn)
 frame.snapshot.obs_version = ""
+
+# --- 配信の開始の知らせが来ないとき（YouTube の連携で配信枠が無い） ---
+# ★OBS は開始の依頼に成功を返すのに、配信枠が無いと始めず、知らせも
+#   来ない。黙ったままにせず、待ちの保険（_settle_stream_start）で言う
+_saved_stream = {n: getattr(mf.commands, n) for n in (
+    "start_stream", "fetch_stream_auth_type", "uses_multitrack_video")}
+_stream_sent = []
+_auth = {"type": "YouTube - RTMPS", "multitrack": False}
+mf.commands.start_stream = lambda _c: _stream_sent.append("start")
+mf.commands.fetch_stream_auth_type = lambda _c: _auth["type"]
+mf.commands.uses_multitrack_video = lambda _c: _auth["multitrack"]
+_saved_confirm = frame._confirm
+frame._confirm = lambda message: True
+frame.conn.req = object()
+frame.snapshot.streaming = False
+frame._stream_start_waiting = False
+
+said2.clear()
+frame.start_stream()
+check("開始を頼んだら知らせを待つ",
+      _stream_sent == ["start"] and frame._stream_start_waiting, str(_stream_sent))
+check("頼んだ時点では何も言わない", said2 == [], str(said2))
+
+# 待っている間にもう一度開始を選んでも、重ねて頼まない（OBS の確認が重なる）
+said2.clear()
+frame.start_stream()
+check("待っている間の開始は OBS に頼まない", _stream_sent == ["start"],
+      str(_stream_sent))
+check("待っている間の開始はそのことを言う",
+      len(said2) == 1 and "頼んでいるところ" in said2[0], str(said2))
+frame.start_stream(from_global=True)
+frame.start_stream(from_global=True)
+check("ゲーム中のキーでも重ねて頼まない", _stream_sent == ["start"],
+      str(_stream_sent))
+
+said2.clear()
+frame._settle_stream_start(frame._stream_start_seq)
+check("知らせが来なければ YouTube の理由と次の操作を言う",
+      len(said2) == 1 and said2[0].startswith("[警告] 配信がまだ始まりません")
+      and "配信の管理" in said2[0], str(said2))
+check("言ったら待ちを解く", not frame._stream_start_waiting)
+
+said2.clear()
+frame.start_stream()
+frame._apply_output_state("stream", mf.STARTING, False)
+frame._settle_stream_start(frame._stream_start_seq)
+check("開始中の知らせが来ていれば保険は黙る",
+      not any("まだ始まりません" in s for s in said2), str(said2))
+
+# 止めた直後に開始すると、前の配信の「停止」が遅れて届く。それで待ちを
+# 解いてはいけない（YouTube で配信枠が終わった直後に起きる）
+said2.clear()
+frame._stream_start_waiting = False
+frame.start_stream()
+frame._apply_output_state("stream", "OBS_WEBSOCKET_OUTPUT_STOPPING", False)
+frame._apply_output_state("stream", mf.STOPPED, False)
+check("前の配信の停止の知らせでは待ちを解かない", frame._stream_start_waiting)
+said2.clear()
+frame._settle_stream_start(frame._stream_start_seq)
+check("停止の知らせのあとでも、始まらなければ言う",
+      len(said2) == 1 and "まだ始まりません" in said2[0], str(said2))
+
+# 古い待ちの保険は、新しい待ちを解かない（開始中で解けたあと、止めて
+# すぐ開始し直したとき。古いタイマーがまだ残っている）
+said2.clear()
+frame.start_stream()
+_old_seq = frame._stream_start_seq
+frame._apply_output_state("stream", mf.STARTING, False)
+frame.start_stream()
+frame._settle_stream_start(_old_seq)
+check("古い待ちの保険は、新しい待ちを解かない",
+      frame._stream_start_waiting and not any("まだ" in s for s in said2),
+      str(said2))
+said2.clear()
+frame._settle_stream_start(frame._stream_start_seq)
+check("新しい待ちの保険は言う", len(said2) == 1, str(said2))
+
+said2.clear()
+_auth["type"] = ""
+frame.start_stream()
+frame._settle_stream_start(frame._stream_start_seq)
+check("連携なし（ツイッチなど）は OBS の画面を見るよう言う",
+      len(said2) == 1 and "確認やエラー" in said2[0]
+      and "YouTube" not in said2[0], str(said2))
+
+# マルチトラックビデオは「開始中」の前に設定を取りに行くので、待ちを延ばす
+said2.clear()
+_auth["multitrack"] = True
+frame.start_stream()
+frame._settle_stream_start(frame._stream_start_seq)
+check("マルチトラックビデオなら最初の保険では言わずに待つ",
+      said2 == [] and frame._stream_start_waiting, str(said2))
+frame._settle_stream_start(frame._stream_start_seq, True)
+check("延ばした分も過ぎたら言う",
+      len(said2) == 1 and "まだ始まりません" in said2[0]
+      and not frame._stream_start_waiting, str(said2))
+_auth["multitrack"] = False
+
+# OBSナビの設定や確認の画面を開いている間は溜めて、閉じてから読む
+said2.clear()
+frame._pending_warnings.clear()
+frame.start_stream()
+frame._modal_depth = 1
+frame._settle_stream_start(frame._stream_start_seq)
+check("画面を開いている間は読まずに溜める",
+      said2 == [] and len(frame._pending_warnings) == 1
+      and "まだ始まりません" in frame._pending_warnings[0],
+      f"{said2} {frame._pending_warnings}")
+frame._modal_depth = 0
+frame._pending_warnings.clear()
+
+said2.clear()
+frame.start_stream()
+frame.snapshot.streaming = True
+frame._settle_stream_start(frame._stream_start_seq)
+check("配信中なら保険は黙る", said2 == [] and not frame._stream_start_waiting,
+      str(said2))
+frame.snapshot.streaming = False
+
+
+def _refuse_start(_c):
+    raise RuntimeError("拒否された")
+
+
+_errors2 = []
+_saved_error2 = speech.error
+speech.error = lambda text, *a, **k: _errors2.append(text)
+mf.commands.start_stream = _refuse_start
+frame._stream_start_waiting = False
+frame.start_stream()
+check("開始に失敗したら待たない（失敗だけ言う）",
+      not frame._stream_start_waiting and len(_errors2) == 1, str(_errors2))
+
+mf.commands.start_stream = lambda _c: _stream_sent.append("start")
+said2.clear()
+frame.start_stream()
+frame._handle_disconnect("切れました")
+frame._settle_stream_start(frame._stream_start_seq)
+check("切断したら待ちを解き、保険は黙る",
+      not frame._stream_start_waiting and said2 == [], str(said2))
+
+# 手で再接続したときも、古い依頼の待ちを解く（つないだあとで古い警告を読まない）
+frame.conn.req = object()
+frame.start_stream()
+frame.conn.req = None
+frame.do_connect(False)
+check("再接続したら待ちを解く", not frame._stream_start_waiting)
+speech.error = _saved_error2
+frame._confirm = _saved_confirm
+for _n, _fn in _saved_stream.items():
+    setattr(mf.commands, _n, _fn)
 speech.speak = _saved_speak2
 speech.warn = _saved_warn
 

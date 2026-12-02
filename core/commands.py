@@ -540,6 +540,38 @@ def start_stream(client) -> None:
     client.start_stream()
 
 
+def fetch_stream_auth_type(client) -> str:
+    """プロファイルの [Auth] Type を読む。取れなければ空文字。
+
+    OBS 本体で配信サービスのアカウントと連携しているときだけ入る
+    （例: "YouTube - RTMPS"）。ストリームキーを貼る方式では空。
+    """
+    return fetch_profile_parameter(client, "Auth", "Type")
+
+
+def uses_youtube_broadcast(auth_type: str) -> bool:
+    """YouTube のアカウント連携か（配信枠が要る方式か）。
+
+    ★YouTube の連携（YouTube - RTMP / RTMPS / HLS）では、OBS が配信の前に
+    「配信枠」を求める。配信枠が用意されていないと、OBS は開始の依頼に
+    成功を返したうえで、確認の画面を出して配信を始めない（開始の知らせも
+    来ない）。OBS 33.0.3 の OBSBasic::StartStreaming と YoutubeAuth.hpp で確認。
+    """
+    return str(auth_type or "").strip().startswith("YouTube")
+
+
+def uses_multitrack_video(client) -> bool:
+    """マルチトラックビデオ（Twitch では Enhanced Broadcasting）を使う設定か。
+
+    読めなければ False。
+
+    ★この方式では、OBS は開始の依頼のあと、「開始中」の知らせの前に
+    配信サービスから設定を取りに行くので、知らせが来るまで数秒かかる。
+    """
+    value = fetch_profile_parameter(client, "Stream1", "EnableMultitrackVideo")
+    return value.strip().lower() == "true"
+
+
 def stop_stream(client) -> None:
     client.stop_stream()
 

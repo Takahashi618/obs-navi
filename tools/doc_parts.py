@@ -23,7 +23,8 @@ tester.en.html）の両方を合わせる。★画面の言語は起動したと
     <!-- /gen:keys -->
 
 版の番号は <span class="version">…</span> と <title> の中の番号を
-version.py に合わせる。
+version.py に合わせる。待ち時間などの数値は <span class="value-名前">…</span>
+をコードの定数に合わせる（value_spans）。
 
 ★メニューを読むために本物の MainFrame を作る。OBS には接続させず
 （接続を断る）、グローバルキーも登録させず（システム全体のキーを一瞬でも
@@ -68,6 +69,9 @@ MARK_RE = re.compile(
     r"(<!-- gen:(?P<name>[a-z_]+) -->)(?P<body>.*?)(<!-- /gen:(?P=name) -->)",
     re.S)
 VERSION_SPAN_RE = re.compile(r'(<span class="version">)[^<]*(</span>)')
+# 文書に書く数値のうち、コードの定数から作るもの（value_spans を参照）
+VALUE_SPAN_RE = re.compile(
+    r'(<span class="value-(?P<name>[a-z0-9-]+)">)[^<]*(</span>)')
 TITLE_RE = re.compile(r"(<title>[^<]*?)\d+\.\d+\.\d+([^<]*</title>)")
 
 
@@ -449,6 +453,19 @@ def build_parts(with_menus: bool = True) -> dict[str, str]:
 # ------------------------------------------------------------
 # 文書へ差し込む
 # ------------------------------------------------------------
+def value_spans() -> dict[str, str]:
+    """文書の <span class="value-名前">…</span> に入れる数値。
+
+    ★待ち時間のような数値を本文に手で書くと、コードを変えたときに
+    取り残される（日英で4か所あった。レビューで判明）。
+    """
+    from ui import main_frame as mf  # wx を読むので使うときだけ
+    return {
+        "stream-wait": str(mf.STREAM_START_SETTLE_MS // 1000),
+        "stream-wait-multitrack": str(mf.STREAM_START_MULTITRACK_MS // 1000),
+    }
+
+
 def apply_parts(text: str, parts: dict[str, str]) -> str:
     """印の間を作り直し、版の番号を合わせた文書を返す。
 
@@ -465,6 +482,13 @@ def apply_parts(text: str, parts: dict[str, str]) -> str:
         return f"{m.group(1)}\n{parts[m.group('name')]}\n{m.group(4)}"
 
     text = MARK_RE.sub(repl, text)
+    values = value_spans()
+    unknown_values = [m.group("name") for m in VALUE_SPAN_RE.finditer(text)
+                      if m.group("name") not in values]
+    if unknown_values:
+        raise ValueError(f"作り方を知らない数値の印があります: {unknown_values}")
+    text = VALUE_SPAN_RE.sub(
+        lambda m: f"{m.group(1)}{values[m.group('name')]}{m.group(3)}", text)
     text = VERSION_SPAN_RE.sub(rf"\g<1>{VERSION}\g<2>", text)
     text = TITLE_RE.sub(rf"\g<1>{VERSION}\g<2>", text)
     return text

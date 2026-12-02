@@ -759,6 +759,32 @@ def monitor_result_speech(
                      ". Unmuted it so that it is sent to the stream")
 
 
+def stream_not_started_speech(youtube: bool) -> str:
+    """配信の開始を頼んだのに、OBS から開始の知らせが来ないときの読み上げ文。
+
+    ★「始まりませんでした」とは言わない。遅れて始まることもあり得るので
+    「まだ」と言う（始まれば「配信を開始しました」が続く）。
+    youtube は YouTube のアカウント連携か。そのときは、配信枠が無いと
+    OBS が確認の画面を出して止まるので、理由と次の操作まで言う。
+    画面の名前とボタンの名前は OBS の表示と同じにしてある。
+    """
+    if youtube:
+        return tr("配信がまだ始まりません。YouTube のアカウント連携を使って"
+                  "いるため、先に OBS の「配信の管理」で配信枠を作る必要が"
+                  "あります。OBS の画面に「配信が設定されていません」が出て"
+                  "いたら、「配信の管理」を押して配信枠を作り、もう一度"
+                  "配信を開始してください",
+                  "Streaming has not started yet. Because a YouTube account "
+                  "is connected, you first need to set up a broadcast with "
+                  "Manage Broadcast in OBS. If OBS shows No Broadcast "
+                  "Configured, press Manage Broadcast, set up the broadcast, "
+                  "then start streaming again")
+    return tr("配信がまだ始まりません。OBS の画面に、確認やエラーが出て"
+              "いないか確かめてください",
+              "Streaming has not started yet. Check whether OBS is showing "
+              "a message or an error")
+
+
 def bgm_wrong_kind_speech(name: str) -> str:
     """既存ソースがメディアソースでないときの案内文。"""
     return (tr(f"{name} はアプリの音を取り込む設定です。"
